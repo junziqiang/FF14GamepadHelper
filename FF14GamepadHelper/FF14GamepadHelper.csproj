@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
+  <PropertyGroup>
+    <!-- 版本号：发布新版本时递增。前三位是常规版本号，第四位可留给开发迭代。 -->
+    <Version>0.3.0.0</Version>
+
+    <!-- 以下字段会被 DalamudPackager 写入 FF14GamepadHelper.json，显示在插件列表里。 -->
+    <!-- 对外公开的署名：建议填写 GitHub 用户名或项目名，不要填写本机用户名。 -->
+    <Author>FF14GamepadHelper contributors</Author>
+    <Name>FF14手柄助手</Name>
+    <Punchline>FF14 手柄技能目标助手：按下治疗/复活技能时，按规则自动选择队友目标。</Punchline>
+    <Description>FF14手柄助手（代码命名 FF14GamepadHelper，原名 PadHealer）面向使用手柄的 FF14 玩家，不会自己循环施法。
+当前功能：当你按下自己职业的单体治疗或复活技能时，插件会按规则替换目标——复活默认优先 奶妈 → T → DPS（已有复活标记的玩家会被跳过），治疗默认选择血量百分比最低的队友（同百分比按 T → DPS → 奶妈），全员满血或 MP 不足时会取消这次按键。设置窗口可以调整复活/治疗的职能优先级、切换治疗选人方式，并按职业逐个关闭不希望插件接管的治疗技能。
+剧情辅助器、亲信战友、冒险者小队的 NPC 队友（BattleNpcSubKind.NpcPartyMember）与玩家小队成员一起参与选择；既没有玩家小队也没有 NPC 队友时，按下复活会扫描 30 米内倒地且没有复活标记的玩家。支持所有拥有单体治疗/复活技能的职业（幻术师/白魔法师/学者/占星术士/贤者/召唤师/秘术师/赤魔法师/骑士/青魔法师）。
+插件提供设置窗口、聊天命令和调试信息，可单独开关复活/治疗接管、即刻咏唱、小队/附近玩家距离检查等。</Description>
+    <Tags>gamepad;helper;targeting;raise;heal;swiftcast;whm;sch;ast;sge;rdm;smn;pld;blu</Tags>
+  </PropertyGroup>
+</Project>
