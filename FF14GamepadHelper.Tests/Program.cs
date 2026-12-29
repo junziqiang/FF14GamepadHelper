@@ -248,6 +248,17 @@ Check(allActionIds.Count == 70, "全表共 70 个动作 ID");
 Check(targetActionIds.Count == 66, "需要重选目标的目标动作共 66 个");
 
 Check(ActionCatalog.TryGetGroupByAction(25822, out var superflowBase) && superflowBase.Id == "g25822" && !ActionCatalog.TryGetInterceptGroup(25822, out _), "星极超流 25822 是基础动作：能被识别但不被拦截");
+Check(
+    ActionCatalog.TryGetInterceptGroup(25830, out var solarHeal)
+    && solarHeal.Id == "g25822"
+    && solarHeal.Name == "苏生之炎"
+    && solarHeal.Level == 80
+    && solarHeal.Category == AllyActionCategory.Heal
+    && solarHeal.JobIds.SequenceEqual(new uint[] { 27 })
+    && solarHeal.TargetActionIds.SequenceEqual(new uint[] { 25830 })
+    && solarHeal.AllActionIds.SequenceEqual(new uint[] { 25822, 25830 })
+    && !solarHeal.DefaultEnabled,
+    "星极超流变为苏生之炎：组名为苏生之炎、等级 80、类别治疗、只拦截 25830 且默认关闭");
 Check(ActionCatalog.TryGetGroupByAction(37019, out var card1Base) && !ActionCatalog.TryGetInterceptGroup(37019, out _), "出卡I 37019 是基础动作：能被识别但不被拦截");
 Check(ActionCatalog.TryGetGroupByAction(37020, out _) && !ActionCatalog.TryGetInterceptGroup(37020, out _), "出卡II 37020 是基础动作：能被识别但不被拦截");
 Check(ActionCatalog.TryGetGroupByAction(37021, out _) && !ActionCatalog.TryGetInterceptGroup(37021, out _), "出卡III 37021 是基础动作：能被识别但不被拦截");
@@ -267,6 +278,13 @@ Check(
         && ReferenceEquals(derivedGroup, baseGroup)
         && derivedGroup.Category != AllyActionCategory.Raise),
     "9 个派生动作与基础动作共用同一技能组，且都不是复活类");
+
+var baseActionGroups = allGroups.Where(g => g.AllActionIds.Count != g.TargetActionIds.Count).ToArray();
+Check(
+    baseActionGroups.Length == 4
+    && baseActionGroups.All(g => g.Name is "出卡I" or "出卡II" or "出卡III" or "苏生之炎")
+    && allGroups.Where(g => g.AllActionIds.Count == g.TargetActionIds.Count).All(g => g.AllActionIds.SequenceEqual(g.TargetActionIds)),
+    "全部技能组排查：仅出卡I/II/III（玩家实际按出卡）与苏生之炎（星极超流变形）含有非目标基础动作，其余组动作集合一致");
 
 Check(ActionCatalog.TryGetInterceptGroup(16230, out var smnPhysick) && smnPhysick.Id == "g190" && smnPhysick.Name == "医术", "召唤师/秘术师的医术 16230 归入医术组 g190");
 Check(ActionCatalog.TryGetInterceptGroup(190, out var schPhysick) && ReferenceEquals(schPhysick, smnPhysick), "学者医术 190 与召唤师医术 16230 共用同一技能组");

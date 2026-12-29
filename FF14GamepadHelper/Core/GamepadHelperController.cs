@@ -382,7 +382,7 @@ public sealed unsafe class GamepadHelperController : IDisposable
         }
 
         // 只管普通“技能”；道具、冲刺、疾跑、派生结果之外的触发按钮等一律不碰。
-        // 注意：星极超流 / 出卡 I–III 本身不进入接管表；它们生成的苏生之炎 / 出卡结果才在 TargetActionIds 中。
+        // 注意：星极超流（会变为苏生之炎）/ 出卡 I–III 本身不进入接管表；它们生成的苏生之炎 / 出卡结果才在 TargetActionIds 中。
         if (actionType != ActionType.Action || !ActionCatalog.TryGetInterceptGroup(actionId, out var group))
         {
             return hook.Original(self, actionType, actionId, targetId, extraParam, mode, comboRouteId, outOptAreaTargeted);

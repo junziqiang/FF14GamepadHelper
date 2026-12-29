@@ -390,7 +390,9 @@ public static class ActionCatalog
             Make("赤治疗", AllyActionCategory.Heal, new uint[] { 35 }, 54, true, new uint[] { 7514 }),
             Make("赤复活", AllyActionCategory.Raise, new uint[] { 35 }, 64, true, new uint[] { 7523 }),
             Make("闭式舞姿", AllyActionCategory.SupportBuff, new uint[] { 38 }, 60, false, new uint[] { 16006 }, canTargetSelf: false),
-            Make("星极超流", AllyActionCategory.Heal, new uint[] { 27 }, 60, false, new uint[] { 25830 }, allActions: new uint[] { 25822, 25830 }),
+            // 星极超流 25822 是不死鸟附体下会变为苏生之炎 25830 的基础动作：
+            // 真正需要选队友的是苏生之炎，因此组名与实际学会等级 80 都按苏生之炎；25822 仅用于识别/容纳该变形。
+            Make("苏生之炎", AllyActionCategory.Heal, new uint[] { 27 }, 80, false, new uint[] { 25830 }, allActions: new uint[] { 25822, 25830 }),
 
             // 职能技能（全部对应进阶职业共享）
             Make("退避", AllyActionCategory.Utility, TankJobs, 48, false, new uint[] { 7537 }, canTargetSelf: false),
