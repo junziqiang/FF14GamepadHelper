@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 
 using Dalamud.Game.Command;
 using Dalamud.Interface.Windowing;
@@ -127,7 +128,7 @@ public sealed class Plugin : IDalamudPlugin
         // 3. 命令：所有子命令都不区分大小写（OnCommand 里统一转小写）。
         CommandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "打开/关闭 FF14手柄助手 窗口。子命令：on（开启总开关）、off（关闭总开关）、toggle（切换总开关）、config（设置窗口）、status（查看当前状态）",
+            HelpMessage = "打开/关闭 FF14手柄助手 窗口。子命令：on（开启总开关）、off（关闭总开关）、toggle（切换总开关）、config（设置窗口）、status（查看当前状态）、help（帮助）",
             ShowInHelp = true,
         });
 
@@ -139,23 +140,25 @@ public sealed class Plugin : IDalamudPlugin
 
         // 5. 把本次加载实际使用的配置写进日志，方便在游戏内确认配置有没有生效。
         Log.Information(
-            "[FF14手柄助手] 当前配置：总开关={Enabled}，接管复活={AutoRaise}，接管治疗={AutoHeal}，治疗阈值<{HealThresholdPercent}%，仅战斗中接管={OnlyInCombat}，30米距离检查={RangeCheck}，复活前自动使用即刻咏唱={UseSwiftcastForRaise}，无小队时扫描附近倒地玩家={RaiseWithoutParty}。",
+            "[FF14手柄助手] 当前配置：总开关={Enabled}，仅战斗中接管={OnlyInCombat}，30米距离检查={RangeCheck}，复活前自动使用即刻咏唱={UseSwiftcastForRaise}，无小队时扫描附近倒地玩家={RaiseWithoutParty}。",
             OnOff(this.configuration.Enabled),
-            OnOff(this.configuration.AutoRaise),
-            OnOff(this.configuration.AutoHeal),
-            this.configuration.HealThresholdPercent,
             OnOff(this.configuration.OnlyInCombat),
             OnOff(this.configuration.RangeCheck),
             OnOff(this.configuration.UseSwiftcastForRaise),
             OnOff(this.configuration.RaiseWithoutParty));
+        var enabledGroupCount = 0;
+        for (var i = 0; i < ActionCatalog.AllGroups.Count; i++)
+        {
+            if (this.configuration.IsGroupEnabled(ActionCatalog.AllGroups[i]))
+            {
+                enabledGroupCount++;
+            }
+        }
+
         Log.Information(
-            "[FF14手柄助手] 目标优先级：复活={RaisePriority}；治疗={HealPriority}；治疗选人方式={HealMode}；已按职业关闭治疗技能接管的职业数={DisabledJobCount}。",
-            PriorityRules.FormatOrder(this.configuration.RaisePriority),
-            PriorityRules.FormatOrder(this.configuration.HealPriority),
-            this.configuration.HealSelectionMode == HealPriorityMode.RoleOrderFirst
-                ? "先按职能顺序，再选最低血量"
-                : "先选最低血量，同血量再按职能顺序",
-            this.configuration.DisabledHealActionsByJob.Count);
+            "[FF14手柄助手] 目标策略：每个技能组独立配置（已自定义 {CustomPolicies} 个技能组）；配置中启用的技能组：{EnabledGroups} 个。",
+            this.configuration.GroupPolicies.Count,
+            enabledGroupCount);
 
         Log.Information("[FF14手柄助手] 插件已加载。输入 /gph 打开窗口。");
     }
@@ -205,7 +208,7 @@ public sealed class Plugin : IDalamudPlugin
 
             default:
                 ChatGui.Print(
-                    $"[FF14手柄助手] 无法识别子命令“{argument}”。用法：/gph [on|off|toggle|config|status]",
+                    $"[FF14手柄助手] 无法识别子命令“{argument}”。用法：/gph [on|off|toggle|config|status|help]",
                     PluginName);
                 break;
         }
@@ -222,7 +225,7 @@ public sealed class Plugin : IDalamudPlugin
 
         ChatGui.Print(
             enabled
-                ? "[FF14手柄助手] 已开启技能目标接管：按下治疗/复活技能时由插件选择目标。"
+                ? "[FF14手柄助手] 已开启技能目标接管：按下已启用的指向性队友技能时由插件选择目标。"
                 : "[FF14手柄助手] 已关闭技能目标接管：按下的技能将使用游戏原本的目标（窗口与设置仍然可用）。",
             PluginName);
         Log.Information("[FF14手柄助手] 总开关已由命令设置为：{State}。", enabled ? "开启" : "关闭");

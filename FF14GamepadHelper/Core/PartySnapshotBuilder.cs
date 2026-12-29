@@ -7,6 +7,7 @@ using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Game.ClientState.Party;
 using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game.UI;
 using Lumina.Excel;
 
 namespace FF14GamepadHelper.Core;
@@ -74,6 +75,9 @@ public sealed class PartySnapshotBuilder
             return Array.Empty<PartyMemberSnapshot>();
         }
 
+        // 读取“T 的目标”的仇恨列表（只有本地当前目标等于某位 T 的目标时才有数据）。
+        var enmityByEntity = this.ReadTankTargetEnmity(localPlayer);
+
         var memberCount = this.partyList.Length;
         var result = new List<PartyMemberSnapshot>(memberCount);
         var hasSelf = false;
@@ -93,7 +97,7 @@ public sealed class PartySnapshotBuilder
             }
 
             var distance = Vector3.Distance(localPlayer.Position, member.Position);
-            var jobId = member.ClassJob.RowId;
+            var jobId = ActionCatalog.NormalizeJobId(member.ClassJob.RowId);
             var isSelf = IsSameCharacter(member, localPlayer);
 
             // 目标 ID 是 UseAction 的第三参数。对“自己”直接使用 LocalPlayer 的 GameObjectId；
@@ -136,6 +140,9 @@ public sealed class PartySnapshotBuilder
                 Distance = distance,
                 TargetId = targetId,
                 IsSelf = isSelf,
+                ContentId = isSelf ? this.playerState.ContentId : member.ContentId,
+                EntityId = member.EntityId,
+                Enmity = enmityByEntity != null && enmityByEntity.TryGetValue(member.EntityId, out var enmity) ? enmity : 0,
             });
         }
 
@@ -170,19 +177,19 @@ public sealed class PartySnapshotBuilder
         // 这样玩家自己也可以作为治疗候选，界面预览也能看到自己。
         if (result.Count == 0)
         {
-            result.Add(this.CreateLocalPlayerSnapshot(localPlayer, 0));
+            result.Add(this.CreateLocalPlayerSnapshot(localPlayer, 0, enmityByEntity));
         }
         else if (!hasSelf)
         {
             // IPartyList 本应包含自己；极端情况下缺失时补在玩家小队成员之后，
             // 不改变已有玩家的编号。
-            result.Add(this.CreateLocalPlayerSnapshot(localPlayer, result.Count));
+            result.Add(this.CreateLocalPlayerSnapshot(localPlayer, result.Count, enmityByEntity));
         }
 
         for (var i = 0; i < npcMembers.Count; i++)
         {
             var (npc, distance) = npcMembers[i];
-            var jobId = npc.ClassJob.RowId;
+            var jobId = ActionCatalog.NormalizeJobId(npc.ClassJob.RowId);
 
             result.Add(new PartyMemberSnapshot
             {
@@ -199,6 +206,9 @@ public sealed class PartySnapshotBuilder
                 Distance = distance,
                 TargetId = npc.GameObjectId,
                 IsSelf = false,
+                ContentId = 0,
+                EntityId = npc.EntityId,
+                Enmity = 0,
             });
         }
 
@@ -271,7 +281,7 @@ public sealed class PartySnapshotBuilder
         for (var index = 0; index < ordered.Count; index++)
         {
             var (character, distance) = ordered[index];
-            var jobId = character.ClassJob.RowId;
+            var jobId = ActionCatalog.NormalizeJobId(character.ClassJob.RowId);
 
             result.Add(new PartyMemberSnapshot
             {
@@ -288,6 +298,9 @@ public sealed class PartySnapshotBuilder
                 Distance = distance,
                 TargetId = character.GameObjectId,
                 IsSelf = false,
+                ContentId = 0,
+                EntityId = character.EntityId,
+                Enmity = 0,
             });
         }
 
@@ -298,9 +311,12 @@ public sealed class PartySnapshotBuilder
     /// 为本地玩家生成快照。只有 IPartyList 为空但有 NPC 队友（或极端情况下 IPartyList 缺少自己）时
     /// 才需要单独构造。距离恒为 0，且自己一定在复活/治疗范围内。
     /// </summary>
-    private PartyMemberSnapshot CreateLocalPlayerSnapshot(IPlayerCharacter localPlayer, int partyIndex)
+    private PartyMemberSnapshot CreateLocalPlayerSnapshot(
+        IPlayerCharacter localPlayer,
+        int partyIndex,
+        Dictionary<uint, int>? enmityByEntity)
     {
-        var jobId = localPlayer.ClassJob.RowId;
+        var jobId = ActionCatalog.NormalizeJobId(localPlayer.ClassJob.RowId);
         return new PartyMemberSnapshot
         {
             PartyIndex = partyIndex,
@@ -316,7 +332,76 @@ public sealed class PartySnapshotBuilder
             Distance = 0f,
             TargetId = localPlayer.GameObjectId,
             IsSelf = true,
+            ContentId = this.playerState.ContentId,
+            EntityId = localPlayer.EntityId,
+            Enmity = enmityByEntity != null && enmityByEntity.TryGetValue(localPlayer.EntityId, out var enmity) ? enmity : 0,
         };
+    }
+
+    /// <summary>
+    /// 读取“T 的仇恨”：当本地玩家的当前目标与某位小队员 T 的当前目标相同（通常都选中 Boss）时，
+    /// 使用 UIState.Hate（当前目标的仇恨排名，成员 EntityId → 仇恨值）返回每个队员的仇恨值。
+    /// 否则返回 null（没有可用数据，排序依据中的“仇恨”会相当于跳过）。
+    /// </summary>
+    private unsafe Dictionary<uint, int>? ReadTankTargetEnmity(IPlayerCharacter localPlayer)
+    {
+        if (this.partyList.Length == 0)
+        {
+            return null;
+        }
+
+        var localTargetId = localPlayer.TargetObjectId;
+        if (localTargetId == 0)
+        {
+            return null;
+        }
+
+        var targetIsTankTarget = false;
+        for (var i = 0; i < this.partyList.Length; i++)
+        {
+            var member = this.partyList[i];
+            if (member == null || JobRules.GetRole(member.ClassJob.RowId) != PartyRole.Tank)
+            {
+                continue;
+            }
+
+            var gameObject = member.GameObject;
+            if (gameObject != null && gameObject.TargetObjectId != 0 && gameObject.TargetObjectId == localTargetId)
+            {
+                targetIsTankTarget = true;
+                break;
+            }
+        }
+
+        if (!targetIsTankTarget)
+        {
+            return null;
+        }
+
+        var uiState = UIState.Instance();
+        if (uiState == null)
+        {
+            return null;
+        }
+
+        var hate = uiState->Hate;
+        var count = Math.Clamp(hate.HateArrayLength, 0, 32);
+        if (count == 0)
+        {
+            return null;
+        }
+
+        var result = new Dictionary<uint, int>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var info = hate.HateInfo[i];
+            if (!result.ContainsKey(info.EntityId))
+            {
+                result[info.EntityId] = info.Enmity;
+            }
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -355,20 +440,24 @@ public sealed class PartySnapshotBuilder
             return (0, 0, "-");
         }
 
-        var jobId = this.playerState.ClassJob.RowId;
+        var rawJobId = this.playerState.ClassJob.RowId;
+        var jobId = ActionCatalog.NormalizeJobId(rawJobId);
 
         // 使用 EffectiveLevel 而不是 Level：被等级同步时，高等级技能可能无法使用。
         var level = this.playerState.EffectiveLevel;
 
         string abbreviation;
-        try
+        if (!ActionCatalog.TryGetJobAbbreviation(jobId, out abbreviation))
         {
-            abbreviation = this.playerState.ClassJob.Value.Abbreviation.ToString();
-        }
-        catch (Exception)
-        {
-            // 极端情况下游戏数据正在切换，显示 ID 即可，不影响目标选择。
-            abbreviation = $"#{jobId}";
+            try
+            {
+                abbreviation = this.playerState.ClassJob.Value.Abbreviation.ToString();
+            }
+            catch (Exception)
+            {
+                // 极端情况下游戏数据正在切换，显示 ID 即可，不影响目标选择。
+                abbreviation = $"#{jobId}";
+            }
         }
 
         return (jobId, level, abbreviation);
@@ -413,15 +502,21 @@ public sealed class PartySnapshotBuilder
     /// </summary>
     private static string SafeJobAbbreviation(IBattleChara character)
     {
+        var jobId = ActionCatalog.NormalizeJobId(character.ClassJob.RowId);
+        if (ActionCatalog.TryGetJobAbbreviation(jobId, out var abbreviation))
+        {
+            return abbreviation;
+        }
+
         try
         {
             return character.ClassJob.IsValid
                 ? character.ClassJob.Value.Abbreviation.ToString()
-                : $"#{character.ClassJob.RowId}";
+                : $"#{jobId}";
         }
         catch (Exception)
         {
-            return $"#{character.ClassJob.RowId}";
+            return $"#{jobId}";
         }
     }
 
@@ -431,15 +526,21 @@ public sealed class PartySnapshotBuilder
     /// </summary>
     private static string SafeJobAbbreviation(IPartyMember member)
     {
+        var jobId = ActionCatalog.NormalizeJobId(member.ClassJob.RowId);
+        if (ActionCatalog.TryGetJobAbbreviation(jobId, out var abbreviation))
+        {
+            return abbreviation;
+        }
+
         try
         {
             return member.ClassJob.IsValid
                 ? member.ClassJob.Value.Abbreviation.ToString()
-                : $"#{member.ClassJob.RowId}";
+                : $"#{jobId}";
         }
         catch (Exception)
         {
-            return $"#{member.ClassJob.RowId}";
+            return $"#{jobId}";
         }
     }
 

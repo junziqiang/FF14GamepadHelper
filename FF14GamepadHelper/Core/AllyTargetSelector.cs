@@ -1,245 +1,282 @@
+using System;
 using System.Collections.Generic;
 
 namespace FF14GamepadHelper.Core;
 
+/// <summary>一次目标选择的结果：选中的目标（没有则为 null）以及通过硬性过滤的候选数量。</summary>
+public readonly record struct AllyTargetSelection(PartyMemberSnapshot? Target, int CandidateCount)
+{
+    public static AllyTargetSelection None => new(null, 0);
+}
+
 /// <summary>
-/// 纯规则的目标选择器：输入一份小队快照，输出当前应该复活/治疗的目标。
+/// 指向性队友技能的纯规则选人器。输入小队快照、技能分类和该技能组专属的策略，输出应选中的目标。
 /// <para>
-/// 这里不读取游戏内存，也不施放技能，所以规则可以脱离游戏单独验证。
-/// 控制器（<see cref="GamepadHelperController"/>）负责把真实游戏数据做成快照，
-/// 再把结果交给本类计算。
-/// </para>
-/// <para>
-/// 规则摘要（与需求对应）：
-/// <list type="bullet">
-/// <item>复活：只考虑已经倒地、且没有复活标记的队员；按用户配置的职能顺序（默认奶妈 → T → DPS）选择。</item>
-/// <item>治疗：只考虑存活且未满血的队员；默认先选血量百分比最低者，百分比相同时按用户配置的职能顺序（默认 T → DPS → 奶妈）。
-/// 也可以配置为先按职能顺序、同一职能内再比较血量百分比。</item>
-/// <item>优先级完全相同时，按小队列表顺序（PartyIndex 较小者优先），保证结果稳定。</item>
-/// </list>
+/// 不读取游戏内存、不施放技能，因此可以脱离游戏单独测试。
+/// 控制器负责把游戏数据做成快照，并按“动作 ID → 技能组 → 该技能自己的策略”的路径调用这里。
 /// </para>
 /// </summary>
 public static class AllyTargetSelector
 {
     /// <summary>
-    /// 选择下一个复活目标。
+    /// 按技能自己的策略选择目标。
     /// </summary>
-    /// <param name="members">当前小队成员快照，允许为空集合。</param>
-    /// <param name="requireInRange">
-    /// true 时跳过不在 30 米内的目标；false 时只按职业优先级选择，距离交给游戏判断。
-    /// </param>
-    /// <param name="rolePriority">
-    /// 用户配置的职能优先级顺序。为 null 或格式无效时使用默认顺序：奶妈 → T → DPS。
-    /// </param>
-    /// <returns>应该复活的目标；没有符合条件的目标时返回 null。</returns>
-    public static PartyMemberSnapshot? SelectRaiseTarget(
+    /// <param name="members">小队成员快照，允许为空。</param>
+    /// <param name="category">技能分类：决定目标是倒地还是存活等硬性条件。</param>
+    /// <param name="policy">技能组自己的策略（内部会先规范化，不修改传入对象）。</param>
+    /// <param name="canTargetSelf">游戏动作是否允许以自己为目标。</param>
+    /// <param name="requireInRange">是否过滤不在 30 米内的目标。</param>
+    public static AllyTargetSelection Select(
         IReadOnlyList<PartyMemberSnapshot> members,
-        bool requireInRange,
-        IReadOnlyList<PartyRole>? rolePriority = null)
+        AllyActionCategory category,
+        TargetPolicy policy,
+        bool canTargetSelf,
+        bool requireInRange)
     {
-        PartyMemberSnapshot? best = null;
+        if (members == null || members.Count == 0 || policy == null)
+        {
+            return AllyTargetSelection.None;
+        }
 
-        // 遍历全部队员（包括剧情 NPC 队友），逐个比较；人数很少，不需要复杂的数据结构。
+        var normalized = policy.Normalized(category);
+        var eligible = new List<PartyMemberSnapshot>(members.Count);
+        PartyMemberSnapshot? partnerMatch = null;
+        var candidateCount = 0;
+
         for (var i = 0; i < members.Count; i++)
         {
             var candidate = members[i];
-
-            // 只有“确实死亡”的队友才需要复活。
-            if (!candidate.IsDead)
+            if (!IsEligible(candidate, category, normalized, canTargetSelf, requireInRange))
             {
                 continue;
             }
 
-            // 已经有复活标记（状态 148）的目标跳过：
-            // 说明已经有人对他读条或已经拉起来，等待标记生效即可。
-            if (candidate.HasRaiseStatus)
+            // 固定搭档当前暂时隐藏：Normalize 会把 FixedPartnerMode 清为 None，因此这段逻辑
+            // 在正常配置路径不会触发；保留它以便后续恢复固定搭档功能。
+            var isFixedPartner = TargetPolicyDefaults.FixedPartnerEnabled
+                && normalized.FixedPartnerMode != FixedPartnerMode.None
+                && normalized.FixedPartnerContentId != 0
+                && candidate.ContentId == normalized.FixedPartnerContentId;
+
+            if (normalized.FixedPartnerMode == FixedPartnerMode.PartnerOnly)
             {
+                if (!isFixedPartner)
+                {
+                    continue;
+                }
+
+                candidateCount++;
+                if (partnerMatch == null || candidate.PartyIndex < partnerMatch.PartyIndex)
+                {
+                    partnerMatch = candidate;
+                }
+
                 continue;
             }
 
-            // 开启距离检查时，太远的目标无法施法，直接跳过，
-            // 让规则继续考虑下一个优先级的目标。
-            if (requireInRange && !candidate.InRange)
+            candidateCount++;
+            eligible.Add(candidate);
+
+            if (isFixedPartner && partnerMatch == null)
             {
-                continue;
+                partnerMatch = candidate;
+            }
+        }
+
+        if (normalized.FixedPartnerMode == FixedPartnerMode.PartnerOnly)
+        {
+            return new AllyTargetSelection(partnerMatch, candidateCount);
+        }
+
+        if (TargetPolicyDefaults.FixedPartnerEnabled
+            && normalized.FixedPartnerMode == FixedPartnerMode.PreferPartner
+            && partnerMatch != null)
+        {
+            return new AllyTargetSelection(partnerMatch, candidateCount);
+        }
+
+        if (candidateCount == 0)
+        {
+            return AllyTargetSelection.None;
+        }
+
+        // 固定给 T：先按“优先 / 只给 T”筛候选；排序依据仍然在剩余候选里起作用。
+        if (normalized.TankPreference != TankPreference.None)
+        {
+            var tanks = new List<PartyMemberSnapshot>();
+            for (var i = 0; i < eligible.Count; i++)
+            {
+                if (eligible[i].Role == PartyRole.Tank)
+                {
+                    tanks.Add(eligible[i]);
+                }
             }
 
-            // 取不到目标 ID 时无法调用 UseAction；跳过，避免对 0 号目标施法。
-            if (candidate.TargetId == 0)
+            if (normalized.TankPreference == TankPreference.TankOnly)
             {
-                continue;
-            }
+                if (tanks.Count == 0)
+                {
+                    return new AllyTargetSelection(null, candidateCount);
+                }
 
-            if (best == null || CompareForRaise(candidate, best, rolePriority) < 0)
+                eligible = tanks;
+            }
+            else if (tanks.Count > 0)
+            {
+                eligible = tanks;
+            }
+        }
+
+        PartyMemberSnapshot? best = null;
+        for (var i = 0; i < eligible.Count; i++)
+        {
+            var candidate = eligible[i];
+            if (best == null || Compare(candidate, best, normalized) < 0)
             {
                 best = candidate;
             }
         }
 
-        return best;
+        return new AllyTargetSelection(best, candidateCount);
     }
 
-    /// <summary>
-    /// 选择下一个治疗目标。
-    /// </summary>
-    /// <param name="members">当前小队成员快照，允许为空集合。</param>
-    /// <param name="requireInRange">true 时跳过不在 30 米内的目标。</param>
-    /// <param name="thresholdPercent">
-    /// 血量阈值（1–100）。只有血量百分比 **严格低于** 该值的目标才会被选中。
-    /// 默认 100 表示“只要有人没满血就治疗”。
-    /// </param>
-    /// <param name="rolePriority">
-    /// 用户配置的职能优先级顺序。为 null 或格式无效时使用默认顺序：T → DPS → 奶妈。
-    /// </param>
-    /// <param name="mode">
-    /// 治疗选人方式：默认先比较血量百分比、同血量再比较职能；也可以先比较职能、同职能再比较血量。
-    /// </param>
-    /// <returns>应该治疗的目标；全员满血、全部不符合阈值或没有可施法目标时返回 null。</returns>
-    public static PartyMemberSnapshot? SelectHealTarget(
-        IReadOnlyList<PartyMemberSnapshot> members,
-        bool requireInRange,
-        int thresholdPercent,
-        IReadOnlyList<PartyRole>? rolePriority = null,
-        HealPriorityMode mode = HealPriorityMode.LowestHpFirst)
+    private static bool IsEligible(
+        PartyMemberSnapshot candidate,
+        AllyActionCategory category,
+        TargetPolicy policy,
+        bool canTargetSelf,
+        bool requireInRange)
     {
-        PartyMemberSnapshot? best = null;
-
-        for (var i = 0; i < members.Count; i++)
+        if (candidate.TargetId == 0)
         {
-            var candidate = members[i];
+            return false;
+        }
 
-            // 已经倒地的队友不能通过治疗技能救活，交给复活规则处理。
-            if (candidate.IsDead || candidate.MaxHp == 0)
-            {
-                continue;
-            }
+        if (!canTargetSelf && candidate.IsSelf)
+        {
+            return false;
+        }
 
-            // 满血的目标不治疗。这也是“全员满血不施放治疗”的直接实现：
-            // 每个人都会在这里被跳过，最终返回 null。
+        if (requireInRange && !candidate.InRange)
+        {
+            return false;
+        }
+
+        if (category == AllyActionCategory.Raise)
+        {
+            return candidate.IsDead && !candidate.HasRaiseStatus;
+        }
+
+        if (candidate.IsDead || candidate.MaxHp == 0)
+        {
+            return false;
+        }
+
+        // 治疗类永远只对受伤目标生效；其他类别只有开启阈值时才过滤。
+        if (category == AllyActionCategory.Heal || policy.UseThreshold)
+        {
             if (candidate.CurrentHp >= candidate.MaxHp)
             {
-                continue;
+                return false;
             }
 
-            if (requireInRange && !candidate.InRange)
+            if (policy.UseThreshold)
             {
-                continue;
-            }
-
-            if (candidate.TargetId == 0)
-            {
-                continue;
-            }
-
-            // 用整数比较“当前血量 * 100 / 最大血量 < 阈值”，避免浮点误差导致
-            // 99.99999% 和 100% 判断不一致。thresholdPercent 最大 100，
-            // currentHp <= maxHp <= uint.MaxValue，所以乘积不会溢出 ulong。
-            var scaledHp = (ulong)candidate.CurrentHp * 100UL;
-            var scaledThreshold = (ulong)candidate.MaxHp * (ulong)thresholdPercent;
-            if (scaledHp >= scaledThreshold)
-            {
-                continue;
-            }
-
-            if (best == null || CompareForHeal(candidate, best, rolePriority, mode) < 0)
-            {
-                best = candidate;
+                var threshold = Math.Clamp(policy.ThresholdPercent, 1, 100);
+                var scaledHp = (ulong)candidate.CurrentHp * 100UL;
+                var scaledThreshold = (ulong)candidate.MaxHp * (ulong)threshold;
+                if (scaledHp >= scaledThreshold)
+                {
+                    return false;
+                }
             }
         }
 
-        return best;
+        return true;
     }
 
-    /// <summary>
-    /// 比较两个目标在“复活优先级”上的高低。
-    /// 返回值小于 0 表示 a 比 b 更应优先被复活。
-    /// <para>优先级：用户配置的职能顺序（默认 奶妈 → T → DPS）；同职能时小队顺序靠前者优先。</para>
-    /// </summary>
-    /// <param name="rolePriority">职能顺序；为 null 或无效时使用默认复活顺序。</param>
-    public static int CompareForRaise(
-        PartyMemberSnapshot a,
-        PartyMemberSnapshot b,
-        IReadOnlyList<PartyRole>? rolePriority = null)
+    /// <summary>按策略里的排序依据依次比较；全部相同则按小队顺序保持稳定。</summary>
+    private static int Compare(PartyMemberSnapshot a, PartyMemberSnapshot b, TargetPolicy policy)
     {
-        var roleCompare = RaiseRoleRank(a.Role, rolePriority).CompareTo(RaiseRoleRank(b.Role, rolePriority));
-        if (roleCompare != 0)
+        for (var i = 0; i < policy.SortOrder.Count; i++)
         {
-            return roleCompare;
-        }
-
-        return a.PartyIndex.CompareTo(b.PartyIndex);
-    }
-
-    /// <summary>
-    /// 比较两个目标在“治疗优先级”上的高低。
-    /// 返回值小于 0 表示 a 比 b 更应优先被治疗。
-    /// <para>
-    /// 默认顺序：血量百分比更低者 → 用户配置的职能顺序（默认 T → DPS → 奶妈）→ 小队顺序。
-    /// 当 <paramref name="mode"/> 为 <see cref="HealPriorityMode.RoleOrderFirst"/> 时，
-    /// 改为：用户配置的职能顺序 → 血量百分比更低者 → 小队顺序。
-    /// 百分比比较使用交叉相乘：a.CurrentHp / a.MaxHp 与 b.CurrentHp / b.MaxHp
-    /// 等价于比较 a.CurrentHp * b.MaxHp 与 b.CurrentHp * a.MaxHp。
-    /// </para>
-    /// </summary>
-    /// <param name="rolePriority">职能顺序；为 null 或无效时使用默认治疗顺序。</param>
-    /// <param name="mode">先比较血量还是先比较职能。</param>
-    public static int CompareForHeal(
-        PartyMemberSnapshot a,
-        PartyMemberSnapshot b,
-        IReadOnlyList<PartyRole>? rolePriority = null,
-        HealPriorityMode mode = HealPriorityMode.LowestHpFirst)
-    {
-        // 两个 MaxHp 都应当大于 0；调用方已过滤，但这里再做防御。
-        var left = (ulong)a.CurrentHp * b.MaxHp;
-        var right = (ulong)b.CurrentHp * a.MaxHp;
-        var hpCompare = left.CompareTo(right);
-        var roleCompare = HealRoleRank(a.Role, rolePriority).CompareTo(HealRoleRank(b.Role, rolePriority));
-
-        if (mode == HealPriorityMode.RoleOrderFirst)
-        {
-            // 先按用户设置的职能顺序；同一职能内再选血量更低的。
-            if (roleCompare != 0)
+            var key = policy.SortOrder[i];
+            int compare = key switch
             {
-                return roleCompare;
-            }
+                TargetSortKey.LowestHp => CompareHp(a, b),
+                TargetSortKey.RoleOrder => CompareRole(a, b, policy.RoleOrder),
+                TargetSortKey.DpsCategory => CompareDpsCategory(a, b, policy.DpsCategoryOrder),
+                TargetSortKey.DpsJob => CompareDpsJob(a, b, policy.DpsJobOrder),
+                TargetSortKey.Enmity => b.Enmity.CompareTo(a.Enmity),
+                _ => 0,
+            };
 
-            if (hpCompare != 0)
+            if (compare != 0)
             {
-                return hpCompare;
-            }
-        }
-        else
-        {
-            // 默认：比例更小（left < right）的人优先；比例相同再看职能。
-            if (hpCompare != 0)
-            {
-                return hpCompare;
-            }
-
-            if (roleCompare != 0)
-            {
-                return roleCompare;
+                return compare;
             }
         }
 
         return a.PartyIndex.CompareTo(b.PartyIndex);
     }
 
-    /// <summary>
-    /// 复活时某职能的优先级名次：数字越小越优先。
-    /// 顺序来自用户配置；默认是 奶妈 → T → DPS。
-    /// </summary>
-    public static int RaiseRoleRank(PartyRole role, IReadOnlyList<PartyRole>? rolePriority = null)
+    private static int CompareHp(PartyMemberSnapshot a, PartyMemberSnapshot b)
     {
-        return PriorityRules.GetRoleRank(role, rolePriority, forRaise: true);
+        // 两个 MaxHp 都应当大于 0；调用方已过滤。
+        return ((ulong)a.CurrentHp * b.MaxHp).CompareTo((ulong)b.CurrentHp * a.MaxHp);
     }
 
-    /// <summary>
-    /// 治疗时某职能的优先级名次：数字越小越优先。
-    /// 顺序来自用户配置；默认是 T → DPS → 奶妈（注意与默认复活顺序不同）。
-    /// </summary>
-    public static int HealRoleRank(PartyRole role, IReadOnlyList<PartyRole>? rolePriority = null)
+    private static int CompareRole(PartyMemberSnapshot a, PartyMemberSnapshot b, IReadOnlyList<PartyRole> roleOrder)
     {
-        return PriorityRules.GetRoleRank(role, rolePriority, forRaise: false);
+        return PriorityRules
+            .GetRoleRank(a.Role, roleOrder, roleOrder)
+            .CompareTo(PriorityRules.GetRoleRank(b.Role, roleOrder, roleOrder));
+    }
+
+    private static int CompareDpsCategory(
+        PartyMemberSnapshot a,
+        PartyMemberSnapshot b,
+        IReadOnlyList<DpsCategory> categoryOrder)
+    {
+        return GetDpsCategoryRank(a, categoryOrder).CompareTo(GetDpsCategoryRank(b, categoryOrder));
+    }
+
+    private static int GetDpsCategoryRank(PartyMemberSnapshot member, IReadOnlyList<DpsCategory> categoryOrder)
+    {
+        // 非 DPS 或未知职业排在所有 DPS 大类之后；同为非 DPS 时相等，继续下一项排序依据。
+        if (!JobRules.TryGetDpsCategory(member.JobId, out var category))
+        {
+            return categoryOrder.Count;
+        }
+
+        for (var i = 0; i < categoryOrder.Count; i++)
+        {
+            if (categoryOrder[i] == category)
+            {
+                return i;
+            }
+        }
+
+        return categoryOrder.Count;
+    }
+
+    private static int CompareDpsJob(PartyMemberSnapshot a, PartyMemberSnapshot b, IReadOnlyList<uint> jobOrder)
+    {
+        return GetDpsJobRank(a, jobOrder).CompareTo(GetDpsJobRank(b, jobOrder));
+    }
+
+    private static int GetDpsJobRank(PartyMemberSnapshot member, IReadOnlyList<uint> jobOrder)
+    {
+        // 只对名单中的 DPS 职业排位；T、奶妈与未知职业排最后。
+        var jobId = ActionCatalog.NormalizeJobId(member.JobId);
+        for (var i = 0; i < jobOrder.Count; i++)
+        {
+            if (jobOrder[i] == jobId)
+            {
+                return i;
+            }
+        }
+
+        return jobOrder.Count;
     }
 }

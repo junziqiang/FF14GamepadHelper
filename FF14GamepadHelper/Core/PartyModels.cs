@@ -18,6 +18,19 @@ public enum PartyRole
     Dps,
 }
 
+/// <summary>输出职业（DPS）的内部大类：近战、远敏、法师。</summary>
+public enum DpsCategory
+{
+    /// <summary>近战物理输出。</summary>
+    Melee = 0,
+
+    /// <summary>远程物理输出（远敏）。</summary>
+    RangedPhysical = 1,
+
+    /// <summary>魔法输出（法师）。</summary>
+    Caster = 2,
+}
+
 /// <summary>
 /// 某一瞬间从小队数据中读取出来的一名成员快照（包括真实玩家队友和剧情 NPC 队友）。
 /// <para>
@@ -41,6 +54,9 @@ public sealed class PartyMemberSnapshot
 
     /// <summary>职业 ID，例如白魔法师是 24、学者是 28。</summary>
     public uint JobId { get; init; }
+
+    /// <summary>游戏对象 / 小队成员的 EntityId；用于把目标仇恨列表里的成员对应回小队成员。</summary>
+    public uint EntityId { get; init; }
 
     /// <summary>职业缩写，例如 WHM、SCH。用于界面显示。</summary>
     public string JobAbbreviation { get; init; } = string.Empty;
@@ -76,6 +92,18 @@ public sealed class PartyMemberSnapshot
     public bool IsSelf { get; init; }
 
     /// <summary>
+    /// 当前“T 的目标”的仇恨列表中该成员的仇恨值；0 表示没有数据（或不在列表中）。
+    /// 只有本地玩家的当前目标与某位 T 的目标一致时才会填入。
+    /// </summary>
+    public int Enmity { get; init; }
+
+    /// <summary>
+    /// 玩家角色的 ContentId；剧情 NPC、附近陌生玩家等取不到时可能为 0。
+    /// 固定搭档策略当前暂时隐藏（保留字段用于后续恢复）；该策略只用 ContentId 匹配。
+    /// </summary>
+    public ulong ContentId { get; init; }
+
+    /// <summary>
     /// 当前血量百分比。只用于界面显示；目标选择使用整数交叉相乘比较，避免浮点误差。
     /// 最大体力为 0 时返回 0，避免除以零。
     /// </summary>
@@ -94,14 +122,8 @@ public sealed class UiState
     /// <summary>最近一次更新时小队成员的快照。</summary>
     public IReadOnlyList<PartyMemberSnapshot> Members { get; init; } = Array.Empty<PartyMemberSnapshot>();
 
-    /// <summary>本地玩家当前职业 ID；未登录或尚未加载时为 0。用于按职业显示治疗技能开关和计数。</summary>
+    /// <summary>本地玩家当前职业 ID；未登录或尚未加载时为 0。</summary>
     public uint JobId { get; init; }
-
-    /// <summary>按规则当前应当复活的目标；没有则为 null。</summary>
-    public PartyMemberSnapshot? RaiseTarget { get; init; }
-
-    /// <summary>按规则当前应当治疗的目标；没有则为 null。</summary>
-    public PartyMemberSnapshot? HealTarget { get; init; }
 
     /// <summary>本地玩家的职业缩写。</summary>
     public string JobAbbreviation { get; init; } = "-";
@@ -109,18 +131,28 @@ public sealed class UiState
     /// <summary>本地玩家的有效等级（考虑等级同步后的等级）。</summary>
     public int PlayerLevel { get; init; }
 
-    /// <summary>当前职业将要使用的复活技能 ID；0 表示当前职业/等级不提供。</summary>
-    public uint RaiseActionId { get; init; }
-
-    /// <summary>当前职业将要使用的治疗技能 ID；0 表示当前职业/等级不提供。</summary>
-    public uint HealActionId { get; init; }
-
-    /// <summary>复活技能的游戏内名称，用于界面显示。</summary>
-    public string RaiseActionName { get; init; } = string.Empty;
-
-    /// <summary>治疗技能的游戏内名称，用于界面显示。</summary>
-    public string HealActionName { get; init; } = string.Empty;
+    /// <summary>当前职业的全部技能组及其启用/可用状态。</summary>
+    public IReadOnlyList<UiActionGroupEntry> ActionGroups { get; init; } = Array.Empty<UiActionGroupEntry>();
 
     /// <summary>当前状态的中文说明：为什么施法/没有施法。</summary>
     public string StatusText { get; init; } = string.Empty;
+}
+
+/// <summary>主窗口展示的一项技能组摘要。</summary>
+public sealed class UiActionGroupEntry
+{
+    public string GroupId { get; init; } = string.Empty;
+
+    public string Name { get; init; } = string.Empty;
+
+    public string CategoryName { get; init; } = string.Empty;
+
+    public string PolicyName { get; init; } = string.Empty;
+
+    public int Level { get; init; }
+
+    public bool Enabled { get; init; }
+
+    /// <summary>当前等级是否已经学会该技能组。</summary>
+    public bool Available { get; init; }
 }

@@ -3,34 +3,22 @@ using System.Collections.Generic;
 namespace FF14GamepadHelper.Core;
 
 /// <summary>
-/// 选择治疗目标时，血量与职能优先级的先后关系。
-/// </summary>
-public enum HealPriorityMode
-{
-    /// <summary>默认：先选血量百分比最低的队友；百分比相同时再按职能顺序。</summary>
-    LowestHpFirst = 0,
-
-    /// <summary>先按配置的职能顺序选人；同一职能内再选血量百分比最低的。</summary>
-    RoleOrderFirst = 1,
-}
-
-/// <summary>
-/// 目标优先级的纯数据规则：默认顺序、配置合法性检查、职能名次计算和界面文本。
+/// 职能顺序的纯数据规则：默认顺序、配置合法性检查、名次计算和界面文本。
 /// <para>
-/// 优先级指的是<b>目标队员的职能顺序</b>，不是施法者职业，也不是技能选择顺序。
-/// 插件按每个队员的职能（T / 奶妈 / DPS）归入用户配置的顺序；同职能内再按小队顺序
-/// （复活）或血量百分比（治疗，视模式而定）比较。
+/// 这里的优先级指的是<b>目标队员的职能顺序</b>，不是施法者职业，也不是技能之间的先后。
+/// 具体的候选过滤和排序方式由 <see cref="TargetPolicy"/> 决定。
 /// </para>
 /// </summary>
 public static class PriorityRules
 {
-    /// <summary>复活的默认职能优先级：奶妈 → T → DPS。</summary>
     private static readonly PartyRole[] DefaultRaiseRoles =
         { PartyRole.Healer, PartyRole.Tank, PartyRole.Dps };
 
-    /// <summary>治疗的默认职能优先级（用于同血量时）：T → DPS → 奶妈。</summary>
     private static readonly PartyRole[] DefaultHealRoles =
         { PartyRole.Tank, PartyRole.Dps, PartyRole.Healer };
+
+    private static readonly PartyRole[] DefaultSupportRoles =
+        { PartyRole.Tank, PartyRole.Healer, PartyRole.Dps };
 
     /// <summary>默认的复活职能顺序（只读，不要修改返回的集合）。</summary>
     public static IReadOnlyList<PartyRole> DefaultRaiseOrder => DefaultRaiseRoles;
@@ -38,10 +26,10 @@ public static class PriorityRules
     /// <summary>默认的治疗职能顺序（只读，不要修改返回的集合）。</summary>
     public static IReadOnlyList<PartyRole> DefaultHealOrder => DefaultHealRoles;
 
-    /// <summary>
-    /// 判断一份职能顺序是否恰好包含 T、奶妈、DPS 各一次。
-    /// 这样界面上不会出现重复或缺失的职能，比较时也一定能够找出名次。
-    /// </summary>
+    /// <summary>默认的护盾/辅助/减伤职能顺序（只读，不要修改返回的集合）。</summary>
+    public static IReadOnlyList<PartyRole> DefaultSupportOrder => DefaultSupportRoles;
+
+    /// <summary>判断一份职能顺序是否恰好包含 T、奶妈、DPS 各一次。</summary>
     public static bool IsValidOrder(IReadOnlyList<PartyRole>? rolePriority)
     {
         if (rolePriority == null || rolePriority.Count != 3)
@@ -71,28 +59,24 @@ public static class PriorityRules
     }
 
     /// <summary>
-    /// 返回一份可用于比较的职能顺序副本。配置损坏、缺失或重复时回退到该用途的默认顺序。
+    /// 返回一份可用于比较的职能顺序副本。缺失、重复或损坏时回退到
+    /// <paramref name="fallback"/>。
     /// </summary>
-    /// <param name="rolePriority">配置里读出的顺序，可能为 null。</param>
-    /// <param name="forRaise">true 表示复活顺序，false 表示治疗顺序。</param>
-    public static List<PartyRole> NormalizeOrder(IReadOnlyList<PartyRole>? rolePriority, bool forRaise)
+    public static List<PartyRole> NormalizeOrder(
+        IReadOnlyList<PartyRole>? rolePriority,
+        IReadOnlyList<PartyRole> fallback)
     {
-        var source = IsValidOrder(rolePriority)
-            ? rolePriority!
-            : forRaise ? DefaultRaiseOrder : DefaultHealOrder;
-
+        var source = IsValidOrder(rolePriority) ? rolePriority! : fallback;
         return new List<PartyRole>(source);
     }
 
-    /// <summary>
-    /// 计算职能的优先级名次：0 最优先，1 次之，2 最后。
-    /// 如果传入的顺序无效，使用该用途的默认顺序。
-    /// </summary>
-    public static int GetRoleRank(PartyRole role, IReadOnlyList<PartyRole>? rolePriority, bool forRaise)
+    /// <summary>计算职能的优先级名次：0 最优先，1 次之，2 最后。</summary>
+    public static int GetRoleRank(
+        PartyRole role,
+        IReadOnlyList<PartyRole>? rolePriority,
+        IReadOnlyList<PartyRole> fallback)
     {
-        var effective = IsValidOrder(rolePriority)
-            ? rolePriority!
-            : forRaise ? DefaultRaiseOrder : DefaultHealOrder;
+        var effective = IsValidOrder(rolePriority) ? rolePriority! : fallback;
 
         for (var i = 0; i < effective.Count; i++)
         {
@@ -102,8 +86,6 @@ public static class PriorityRules
             }
         }
 
-        // 正常情况下不会到达这里（三个职能都在合法顺序中）。返回默认顺序的名次作为兜底。
-        var fallback = forRaise ? DefaultRaiseOrder : DefaultHealOrder;
         for (var i = 0; i < fallback.Count; i++)
         {
             if (fallback[i] == role)

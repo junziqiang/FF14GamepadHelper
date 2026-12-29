@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
@@ -11,15 +12,15 @@ using Lumina.Excel.Sheets;
 namespace FF14GamepadHelper.Core;
 
 /// <summary>
-/// FF14手柄助手 的“大脑”：负责预览按规则选出的目标，并在玩家真正按下治疗/复活技能时接管目标。
+/// FF14手柄助手 的“大脑”：在玩家真正按下指向性队友技能时，按技能组和目标策略接管目标。
 /// <para>
-/// 和第一版“定时自动施法”不同，这个类<b>不会</b>在后台替你放技能。它的工作方式是：
+/// 这个类<b>不会</b>在后台替你放技能。它的工作方式是：
 /// <list type="number">
-/// <item>每 100 毫秒（节流）读取一次小队/附近玩家状态，用 <see cref="AllyTargetSelector"/> 算出“如果现在按技能，应该选谁”，只是给界面预览；</item>
 /// <item>通过 <c>Hook&lt;ActionManager.Delegates.UseAction&gt;</c> 监听玩家按下技能的那一刻；</item>
-/// <item>如果按下的是 <see cref="ActionCatalog"/> 认识的单体治疗/复活技能，就按规则选出目标，把游戏这次施法的目标换成选中的队友；</item>
-/// <item>施法前检查法力（MP），不足时拦截这次施法，也不会为了复活去使用即刻咏唱；</item>
-/// <item>如果按下的是复活且满足条件，会先放即时咏唱，然后在下一次更新时自动继续这次复活（只继续玩家已经按下的那一次）。</item>
+/// <item>用 <see cref="ActionCatalog"/> 的完整动作表把动作 ID（包括派生形态）归到技能组；</item>
+/// <item>检查总开关、技能组开关、职业与等级、距离与战斗状态；</item>
+/// <item>用该技能组自己的 <see cref="TargetPolicy"/> 和 <see cref="AllyTargetSelector"/> 选队友；</item>
+/// <item>施法前检查 MP；复活类别在满足条件时可以先放即刻咏唱，并在下一次更新只续放玩家按下的那一次复活。</item>
 /// </list>
 /// </para>
 /// <para>
@@ -27,20 +28,21 @@ namespace FF14GamepadHelper.Core;
 /// 因此不需要加锁。不要从后台线程调用钩子 Original 或读取 Dalamud 服务。
 /// </para>
 /// <para>
-/// 设计取舍（详见设计文档）：
+/// 设计取舍：
 /// <list type="bullet">
-/// <item>只接管玩家主动按下的技能；没有玩家操作时不会自动施放治疗或复活；</item>
-/// <item>“接管治疗/接管复活”开关关闭、战斗外/过场中、队伍数据不可读等情况会原样交还给游戏；</item>
-/// <item>没有符合规则的目标时会取消这次支持技能（例如全员满血时按下治疗），但符合条件时仍会把目标换成规则选中的队友；</item>
+/// <item>只接管玩家主动按下的技能；没有玩家操作时不会自动施放任何技能；</item>
+/// <item>总开关、技能组开关任一关闭都会原样放行；</item>
+/// <item>没有小队时只允许复活扫描附近玩家，其他指向性队友技能一律放行；</item>
+/// <item>没有符合策略的目标时取消这次支持的按键，不交给游戏自带的默认选目标；</item>
 /// <item>MP 不足时完全拦截这次施法，复活也不会先放即刻咏唱；</item>
-/// <item>复活优先于治疗这条旧规则在“接管”模式下不再需要全局比较：玩家按下哪个技能，就只为哪个技能选目标；</item>
-/// <item>即刻咏唱只在“玩家按下复活”且它确实可以使用时自动使用；其他能力技不会自动使用。</item>
+/// <item>即刻咏唱只在“玩家按下复活类别技能、并且游戏允许”时自动使用；</item>
+/// <item>固定搭档（ContentId 匹配）暂时隐藏；相关代码保留以便后续恢复。</item>
 /// </list>
 /// </para>
 /// </summary>
 public sealed unsafe class GamepadHelperController : IDisposable
 {
-    /// <summary>界面预览的刷新间隔（毫秒）。</summary>
+    /// <summary>界面状态的刷新间隔（毫秒）。</summary>
     private const long UpdateIntervalMs = 100;
 
     /// <summary>同一条错误日志最少间隔这么久才重复记录一次（毫秒），防止刷屏。</summary>
@@ -71,7 +73,7 @@ public sealed unsafe class GamepadHelperController : IDisposable
     /// <summary>游戏 ActionManager.UseAction 的钩子；安装失败时为 null。</summary>
     private Hook<ActionManager.Delegates.UseAction>? useActionHook;
 
-    /// <summary>钩子是否已安装并启用。安装失败时插件只保留预览功能。</summary>
+    /// <summary>钩子是否已安装并启用。安装失败时插件只保留界面状态显示。</summary>
     private bool hookReady;
 
     /// <summary>钩子安装失败时的中文原因；为空表示没有这类错误。</summary>
@@ -127,7 +129,7 @@ public sealed unsafe class GamepadHelperController : IDisposable
         this.snapshotBuilder = new PartySnapshotBuilder(partyList, objectTable, playerState);
 
         // 安装钩子。钩子是“玩家按下技能时把目标换掉”的关键，因此失败时要让用户知道：
-        // 插件仍然可以显示规则预览，但按下的技能会使用游戏原本的目标，不会悄悄失效。
+        // 插件仍然可以显示技能组状态，但按下的技能会使用游戏原本的目标，不会悄悄失效。
         Hook<ActionManager.Delegates.UseAction>? hook = null;
         try
         {
@@ -137,14 +139,14 @@ public sealed unsafe class GamepadHelperController : IDisposable
             hook.Enable();
             this.useActionHook = hook;
             this.hookReady = true;
-            this.log.Information("[FF14手柄助手] 技能目标接管已启用：按下治疗/复活技能时按规则替换目标。");
+            this.log.Information("[FF14手柄助手] 技能目标接管已启用：按下已启用接管的指向性队友技能时按策略替换目标。");
         }
         catch (Exception ex)
         {
             hook?.Dispose();
             this.useActionHook = null;
             this.hookReady = false;
-            this.hookError = "技能目标接管初始化失败：插件仍会显示规则预览，但按下的技能会使用游戏原本的目标。";
+            this.hookError = "技能目标接管初始化失败：插件仍会显示技能组状态，但按下的技能会使用游戏原本的目标。";
             this.log.Error(ex, "[FF14手柄助手] 无法安装 ActionManager.UseAction 钩子");
         }
 
@@ -180,19 +182,19 @@ public sealed unsafe class GamepadHelperController : IDisposable
             if (now - this.lastErrorLogAt >= ErrorLogIntervalMs)
             {
                 this.lastErrorLogAt = now;
-                this.log.Error(ex, "[FF14手柄助手] 刷新界面预览时发生异常");
+                this.log.Error(ex, "[FF14手柄助手] 刷新界面状态时发生异常");
             }
 
             this.UiState = new UiState
             {
                 Members = UiState.Empty.Members,
-                StatusText = "刷新 FF14手柄助手 时发生异常，详情请查看插件日志（/xllog）。",
+                StatusText = "刷新 FF14手柄助手 技能组状态时发生异常，详情请查看插件日志（/xllog）。",
             };
         }
     }
 
     /// <summary>
-    /// 生成界面预览。注意：这里不施放任何技能（只有“已按下复活 + 已使用即刻咏唱”时才会在
+    /// 生成界面状态。注意：这里不施放任何技能（只有“已按下复活 + 已使用即刻咏唱”时才会在
     /// <see cref="ProcessPendingRaise"/> 中继续那一次复活）。
     /// </summary>
     private void Update(long now)
@@ -226,35 +228,14 @@ public sealed unsafe class GamepadHelperController : IDisposable
         }
 
         var (jobId, level, jobAbbreviation) = this.snapshotBuilder.GetLocalPlayerSummary();
-        var actions = JobRules.GetActionSet(jobId, level);
-
-        // 主窗口只显示一个治疗代表技能用于预览。按职业关闭部分技能后，预览应使用
-        // 该职业第一个仍接管中的治疗技能；如果全关了，就不显示治疗目标预览（避免
-        // 出现“明明关掉了所有治疗接管，却仍提示会接管”的误导）。这只影响界面显示，
-        // 实际按键是否放行仍由 ShouldLetGameHandle 按具体按下技能逐个判断。
-        uint previewHealActionId = 0;
-        foreach (var healActionId in ActionCatalog.GetHealActionIds(jobId))
-        {
-            if (this.configuration.IsHealActionEnabledForJob(jobId, healActionId))
-            {
-                previewHealActionId = healActionId;
-                break;
-            }
-        }
-
-        var previewActions = new JobActionSet(actions.RaiseActionId, previewHealActionId);
-        var raiseActionName = this.GetActionName(actions.RaiseActionId);
-        var healActionName = this.GetActionName(previewHealActionId);
-
         var inParty = this.snapshotBuilder.IsInParty;
-        IReadOnlyList<PartyMemberSnapshot> partyMembers = this.snapshotBuilder.Build();
+        var partyMembers = this.snapshotBuilder.Build();
 
-        // 没组队时：扫描附近倒地玩家。这些只用于“复活”的预览和接管；治疗依然只作用于小队。
-        IReadOnlyList<PartyMemberSnapshot> nearbyDeadPlayers = inParty
+        // 没组队时：附近倒地玩家只用于复活扫描和界面展示；其他指向性队友技能在无小队时会放行。
+        var nearbyDeadPlayers = inParty
             ? Array.Empty<PartyMemberSnapshot>()
             : this.snapshotBuilder.BuildNearbyDeadPlayers();
 
-        // 界面展示：无小队时，把附近倒地玩家排在前面，因为这就是当前复活规则的候选对象。
         IReadOnlyList<PartyMemberSnapshot> members = partyMembers;
         if (!inParty && nearbyDeadPlayers.Count > 0)
         {
@@ -264,52 +245,40 @@ public sealed unsafe class GamepadHelperController : IDisposable
             members = combined;
         }
 
-        // 只预览“当前职业/等级确实拥有对应技能”的目标；没有该技能时界面显示为空，避免误导。
-        PartyMemberSnapshot? raiseTarget = null;
-        if (actions.RaiseActionId != 0)
+        var actionGroups = this.BuildActionGroupEntries(jobId, level);
+        var statusText = this.BuildIdleStatus(now, inParty, jobId, level);
+
+        this.Publish(members, jobId, jobAbbreviation, level, actionGroups, statusText);
+    }
+
+    /// <summary>为当前职业生成主窗口/设置窗口要显示的技能组摘要。</summary>
+    private IReadOnlyList<UiActionGroupEntry> BuildActionGroupEntries(uint jobId, int level)
+    {
+        var groups = ActionCatalog.GetGroupsForJob(jobId);
+        var entries = new List<UiActionGroupEntry>(groups.Count);
+        for (var i = 0; i < groups.Count; i++)
         {
-            // 在队伍中：按配置决定是否过滤 30 米；没有小队：扫描阶段已经只保留 30 米内的目标。
-            IReadOnlyList<PartyMemberSnapshot> raiseCandidates = inParty ? partyMembers : nearbyDeadPlayers;
-            raiseTarget = AllyTargetSelector.SelectRaiseTarget(
-                raiseCandidates,
-                inParty ? this.configuration.RangeCheck : true,
-                this.configuration.RaisePriority);
+            var group = groups[i];
+            entries.Add(new UiActionGroupEntry
+            {
+                GroupId = group.Id,
+                Name = group.Name,
+                CategoryName = ActionCatalog.GetCategoryDisplayName(group.Category),
+                PolicyName = TargetPolicyDefaults.Describe(this.configuration.GetGroupPolicy(group)),
+                Level = group.Level,
+                Enabled = this.configuration.IsGroupEnabled(group),
+                Available = ActionCatalog.IsGroupAvailableForJob(group, jobId, level),
+            });
         }
 
-        PartyMemberSnapshot? healTarget = null;
-        if (previewHealActionId != 0 && inParty)
-        {
-            // 治疗只作用于小队成员，所以单人时不会显示“治疗附近陌生人”。
-            healTarget = AllyTargetSelector.SelectHealTarget(
-                partyMembers,
-                this.configuration.RangeCheck,
-                this.configuration.HealThresholdPercent,
-                this.configuration.HealPriority,
-                this.configuration.HealSelectionMode);
-        }
-
-        var statusText = this.BuildIdleStatus(now, inParty, actions);
-
-        var effectiveRaiseTarget = raiseTarget;
-        var effectiveHealTarget = healTarget;
-        this.Publish(
-            members,
-            effectiveRaiseTarget,
-            effectiveHealTarget,
-            jobId,
-            jobAbbreviation,
-            level,
-            previewActions,
-            raiseActionName,
-            healActionName,
-            statusText);
+        return entries;
     }
 
     /// <summary>
     /// 构造“当前没有正在进行的操作时”界面显示的中文状态。
     /// 这里只解释当前状态，不参与技能施放。
     /// </summary>
-    private string BuildIdleStatus(long now, bool inParty, JobActionSet actions)
+    private string BuildIdleStatus(long now, bool inParty, uint jobId, int level)
     {
         if (!string.IsNullOrEmpty(this.hookError))
         {
@@ -318,17 +287,18 @@ public sealed unsafe class GamepadHelperController : IDisposable
 
         if (!this.hookReady)
         {
-            return "技能目标接管尚未就绪：当前只显示规则预览，按下的技能会按游戏原本的目标执行。";
+            return "技能目标接管尚未就绪：当前只显示技能组状态，按下的技能会按游戏原本的目标执行。";
         }
 
         if (!this.configuration.Enabled)
         {
-            return "总开关已关闭：按下的技能会使用游戏原本的目标，插件只做预览。";
+            return "总开关已关闭：按下的技能会使用游戏原本的目标。";
         }
 
-        if (actions.RaiseActionId == 0 && actions.HealActionId == 0)
+        var groups = ActionCatalog.GetGroupsForJob(jobId);
+        if (groups.Count == 0)
         {
-            return "当前职业/等级没有插件支持的单体治疗或复活技能：不会接管任何技能，只显示规则预览。";
+            return "当前职业没有插件支持的指向性队友技能：不会接管任何技能。";
         }
 
         // 最近一次按技能的反馈优先保留几秒，让玩家能看清“到底选了谁/为什么没选”。
@@ -344,10 +314,51 @@ public sealed unsafe class GamepadHelperController : IDisposable
 
         if (!inParty)
         {
-            return "待机（无小队）：治疗不会被接管；按下复活技能时，会在 30 米内扫描倒地且没有复活标记的玩家并按优先级选目标。不会自动放技能。";
+            return this.HasEnabledSoloRaise(jobId, level)
+                ? "待机（无小队）：按下已启用的复活技能时，会在 30 米内扫描倒地且没有复活标记的玩家；其他指向性队友技能交给游戏。不会自动放技能。"
+                : "待机（无小队）：当前不会接管技能；只有开启的复活扫描会在无小队时接管。不会自动放技能。";
         }
 
-        return "待机：按下你职业的单体治疗或复活技能后，插件会按规则替换目标。不会自动放技能。";
+        var enabledAvailable = 0;
+        for (var i = 0; i < groups.Count; i++)
+        {
+            var group = groups[i];
+            if (ActionCatalog.IsGroupAvailableForJob(group, jobId, level)
+                && this.configuration.IsGroupEnabled(group))
+            {
+                enabledAvailable++;
+            }
+        }
+
+        if (enabledAvailable == 0)
+        {
+            return "待机：当前等级还没有已启用的技能组。请在设置页启用要接管的技能组。";
+        }
+
+        return "待机：按下已启用接管的技能时，会按技能组绑定的目标策略替换目标。不会自动放技能。";
+    }
+
+    /// <summary>是否存在“无小队时也能扫描附近倒地玩家”的已启用复活技能组。</summary>
+    private bool HasEnabledSoloRaise(uint jobId, int level)
+    {
+        if (!this.configuration.RaiseWithoutParty)
+        {
+            return false;
+        }
+
+        var groups = ActionCatalog.GetGroupsForJob(jobId);
+        for (var i = 0; i < groups.Count; i++)
+        {
+            var group = groups[i];
+            if (group.Category == AllyActionCategory.Raise
+                && ActionCatalog.IsGroupAvailableForJob(group, jobId, level)
+                && this.configuration.IsGroupEnabled(group))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -370,23 +381,25 @@ public sealed unsafe class GamepadHelperController : IDisposable
             return false;
         }
 
-        // 只管普通“技能”；道具、冲刺、疾跑等一律不碰。
-        if (actionType != ActionType.Action || !ActionCatalog.TryClassify(actionId, out var kind))
+        // 只管普通“技能”；道具、冲刺、疾跑、派生结果之外的触发按钮等一律不碰。
+        // 注意：星极超流 / 出卡 I–III 本身不进入接管表；它们生成的苏生之炎 / 出卡结果才在 TargetActionIds 中。
+        if (actionType != ActionType.Action || !ActionCatalog.TryGetInterceptGroup(actionId, out var group))
         {
             return hook.Original(self, actionType, actionId, targetId, extraParam, mode, comboRouteId, outOptAreaTargeted);
         }
 
         var now = Environment.TickCount64;
         var actionName = this.GetActionName(actionId);
-        var kindLabel = kind == ActionKind.Raise ? "复活" : "治疗";
+        var categoryLabel = ActionCatalog.GetCategoryDisplayName(group.Category);
 
-        // 入口日志：只要按下的是白名单里的技能，就先记录一行。
+        // 入口日志：只要按下的是可接管表中的动作，就先记录一行。
         // 这样即使后续被放行或取消，也能在日志里确认钩子确实收到了这次按键。
         this.log.Information(
-            "[FF14手柄助手] 收到受支持技能：{KindLabel}「{ActionName}」#{ActionId}，传入目标 ID={TargetId}。",
-            kindLabel,
+            "[FF14手柄助手] 收到可接管技能：{Category}「{ActionName}」#{ActionId}（技能组「{GroupName}」），传入目标 ID={TargetId}。",
+            categoryLabel,
             actionName,
             actionId,
+            group.Name,
             targetId);
 
         // 玩家又按下了一个相关技能：之前“即刻咏唱后自动继续复活”的待办作废，
@@ -394,7 +407,7 @@ public sealed unsafe class GamepadHelperController : IDisposable
         if (this.pendingRaise is { } oldPending)
         {
             this.log.Information(
-                "[FF14手柄助手] 收到新的受支持技能 #{ActionId}，取消上一笔等待续放的复活「{OldActionName}」#{OldActionId}（目标 {OldTargetName}）。",
+                "[FF14手柄助手] 收到新的可接管技能 #{ActionId}，取消上一笔等待续放的复活「{OldActionName}」#{OldActionId}（目标 {OldTargetName}）。",
                 actionId,
                 this.GetActionName(oldPending.ActionId),
                 oldPending.ActionId,
@@ -402,10 +415,10 @@ public sealed unsafe class GamepadHelperController : IDisposable
             this.pendingRaise = null;
         }
 
-        // 关闭、过场、PVP、无对应开关、单人治疗等情况：完全不改变游戏行为。
-        if (this.ShouldLetGameHandle(kind, actionId, out var passThroughReason))
+        // 关闭、过场、PVP、类别开关、技能组开关、单人等情况：完全不改变游戏行为。
+        if (this.ShouldLetGameHandle(group, out var passThroughReason))
         {
-            this.LogPassThrough(actionId, actionName, kindLabel, passThroughReason);
+            this.LogPassThrough(actionId, actionName, group, passThroughReason);
             return hook.Original(self, actionType, actionId, targetId, extraParam, mode, comboRouteId, outOptAreaTargeted);
         }
 
@@ -414,18 +427,22 @@ public sealed unsafe class GamepadHelperController : IDisposable
         {
             // 读不到自己或自己已经倒地：没有判断意义，交给游戏处理。
             var localReason = localPlayer == null ? "暂时读不到自己的角色数据" : "自己当前已倒地";
-            this.LogPassThrough(actionId, actionName, kindLabel, localReason);
+            this.LogPassThrough(actionId, actionName, group, localReason);
             return hook.Original(self, actionType, actionId, targetId, extraParam, mode, comboRouteId, outOptAreaTargeted);
         }
 
+        var policy = this.configuration.GetGroupPolicy(group);
+        var policySummary = TargetPolicyDefaults.Describe(policy);
+
         // 选择目标。这里可能因为数据不可读或异常而决定“放行”；如果确定没有目标则拦截。
-        PartyMemberSnapshot? target;
+        AllyTargetSelection selection;
+        string? targetPassThroughReason;
         try
         {
-            target = this.SelectTargetForPressedAction(kind, out var targetPassThroughReason);
+            selection = this.SelectTargetForPressedAction(group, policy, out targetPassThroughReason);
             if (targetPassThroughReason != null)
             {
-                this.LogPassThrough(actionId, actionName, kindLabel, targetPassThroughReason);
+                this.LogPassThrough(actionId, actionName, group, targetPassThroughReason);
                 return hook.Original(self, actionType, actionId, targetId, extraParam, mode, comboRouteId, outOptAreaTargeted);
             }
         }
@@ -435,15 +452,13 @@ public sealed unsafe class GamepadHelperController : IDisposable
             return hook.Original(self, actionType, actionId, targetId, extraParam, mode, comboRouteId, outOptAreaTargeted);
         }
 
+        var target = selection.Target;
         if (target == null)
         {
-            // 规则判断后没有合法目标（例如全员满血、没人倒地、都带复活标记、超出 30 米）。
-            // 这时取消本次按键，而不是让游戏按原来的目标施放。
-            var reason = kind == ActionKind.Raise
-                ? "没有符合规则的目标（需要有人倒地、没有复活标记，且在 30 米内）"
-                : "没有符合规则的目标（需要队友存活、血量低于阈值，且在 30 米内）";
-            this.RecordHookMessage(now, $"已取消{kindLabel}：{reason}。");
-            this.LogCancel(actionId, actionName, kindLabel, reason);
+            // 组已启用但没有任何符合策略的候选：取消本次按键，而不是让游戏按原来的目标或随机目标施放。
+            var reason = this.BuildNoTargetReason(group, policy, selection.CandidateCount);
+            this.RecordHookMessage(now, $"已取消「{group.Name}」：{reason}。");
+            this.LogCancel(actionId, actionName, group, policy, selection.CandidateCount, reason);
             return false;
         }
 
@@ -453,13 +468,9 @@ public sealed unsafe class GamepadHelperController : IDisposable
         var requiredMp = Math.Max(0, this.GetActionMpCost(actionId));
         if (localPlayer.CurrentMp < (uint)requiredMp)
         {
-            var message = $"已取消{kindLabel}：法力不足，「{actionName}」需要 {requiredMp} MP，当前只有 {localPlayer.CurrentMp} MP。";
-            this.RecordHookMessage(now, message);
-            this.LogCancel(
-                actionId,
-                actionName,
-                kindLabel,
-                $"法力不足：「{actionName}」需要 {requiredMp} MP，当前只有 {localPlayer.CurrentMp} MP；不会使用即刻咏唱");
+            var reason = $"法力不足：「{actionName}」需要 {requiredMp} MP，当前只有 {localPlayer.CurrentMp} MP；不会使用即刻咏唱";
+            this.RecordHookMessage(now, $"已取消{categoryLabel}「{actionName}」：{reason}。");
+            this.LogCancel(actionId, actionName, group, policy, selection.CandidateCount, reason);
             return false;
         }
 
@@ -468,23 +479,26 @@ public sealed unsafe class GamepadHelperController : IDisposable
         var originalInvoked = false;
         try
         {
-            // 复活前自动使用即刻咏唱。注意：只在“玩家按下的就是复活”时才考虑，
-            // 治疗、以及法力不足的情况都不会触发。
+            // 复活前自动使用即刻咏唱。注意：只在“玩家按下的就是复活类别技能”时才考虑，
+            // 治疗、护盾、辅助和法力不足的情况都不会触发。
             var shouldUseSwiftcast = false;
             var swiftcastSkipReason = string.Empty;
-            if (kind == ActionKind.Raise)
+            if (group.Category == AllyActionCategory.Raise)
             {
                 shouldUseSwiftcast = this.CanUseSwiftcastNow(localPlayer, actionId, self, out swiftcastSkipReason);
                 if (!shouldUseSwiftcast)
                 {
                     this.log.Information(
-                        "[FF14手柄助手] 本次{KindLabel}「{ActionName}」#{ActionId} 不自动使用即刻咏唱：{Reason}；将继续按规则目标尝试。",
-                        kindLabel,
+                        "[FF14手柄助手] 本次复活「{ActionName}」#{ActionId}（技能组「{GroupName}」，策略「{PolicyName}」）不自动使用即刻咏唱：{Reason}；将继续按策略目标尝试。",
                         actionName,
                         actionId,
+                        group.Name,
+                        policySummary,
                         swiftcastSkipReason);
                 }
             }
+
+            var targetHpText = FormatHp(target);
 
             if (shouldUseSwiftcast)
             {
@@ -507,8 +521,13 @@ public sealed unsafe class GamepadHelperController : IDisposable
                     // 也让玩家在界面上看到“先咏唱、再复活”的两步过程。
                     this.pendingRaise = new PendingRaise(
                         actionId,
+                        group.Id,
+                        group.Name,
+                        policySummary,
+                        selection.CandidateCount,
                         target.TargetId,
                         target.Name,
+                        targetHpText,
                         extraParam,
                         mode,
                         comboRouteId,
@@ -516,16 +535,19 @@ public sealed unsafe class GamepadHelperController : IDisposable
                     var message = $"你按下了复活「{actionName}」，已先使用即刻咏唱；下一次更新会自动对 {target.Name} 继续复活。";
                     this.RecordHookMessage(now, message);
                     this.log.Information(
-                        "[FF14手柄助手] 为复活 {Name} 先使用了即刻咏唱「{SwiftcastName}」；下一次更新继续复活 {ActionName} (#{ActionId})",
+                        "[FF14手柄助手] 为复活 {Name} 先使用了即刻咏唱「{SwiftcastName}」；下一次更新继续复活「{ActionName}」#{ActionId}（技能组「{GroupName}」，策略「{PolicyName}」，候选 {CandidateCount} 人）",
                         target.Name,
                         swiftcastName,
                         actionName,
-                        actionId);
+                        actionId,
+                        group.Name,
+                        policySummary,
+                        selection.CandidateCount);
                     return false;
                 }
 
                 // 即刻咏唱没放出去（目标/状态/冷却变化等）：不放弃，直接走普通复活，至少让玩家按下的技能生效。
-                this.log.Warning("[FF14手柄助手] 尝试在复活前使用即刻咏唱失败，将直接尝试按规则目标施放复活。");
+                this.log.Warning("[FF14手柄助手] 尝试在复活前使用即刻咏唱失败，将直接尝试按策略目标施放复活。");
             }
 
             originalInvoked = true;
@@ -540,28 +562,36 @@ public sealed unsafe class GamepadHelperController : IDisposable
                 outOptAreaTargeted);
 
             var resultMessage = success
-                ? $"已接管{kindLabel}：{actionName} → {target.Name}（目标已按规则替换）。"
-                : $"已接管{kindLabel}：{actionName} → {target.Name}，但游戏拒绝了这次施放。";
+                ? $"已接管{categoryLabel}「{group.Name}」：{actionName} → {target.Name}（策略：{policySummary}）。"
+                : $"已接管{categoryLabel}「{group.Name}」：{actionName} → {target.Name}（策略：{policySummary}），但游戏拒绝了这次施放。";
             this.RecordHookMessage(now, resultMessage);
             if (success)
             {
                 this.log.Information(
-                    "[FF14手柄助手] 接管{KindLabel}「{ActionName}」#{ActionId} → {TargetName} (ID={TargetId})：游戏接受了这次施放请求。",
-                    kindLabel,
+                    "[FF14手柄助手] 接管{Category}「{ActionName}」#{ActionId}（技能组「{GroupName}」，策略「{PolicyName}」，候选 {CandidateCount} 人） → {TargetName} (ID={TargetId}，HP {TargetHp}%)：游戏接受了这次施放请求。",
+                    categoryLabel,
                     actionName,
                     actionId,
+                    group.Name,
+                    policySummary,
+                    selection.CandidateCount,
                     target.Name,
-                    target.TargetId);
+                    target.TargetId,
+                    targetHpText);
             }
             else
             {
                 this.log.Warning(
-                    "[FF14手柄助手] 接管{KindLabel}「{ActionName}」#{ActionId} → {TargetName} (ID={TargetId})：游戏拒绝了这次施放请求。",
-                    kindLabel,
+                    "[FF14手柄助手] 接管{Category}「{ActionName}」#{ActionId}（技能组「{GroupName}」，策略「{PolicyName}」，候选 {CandidateCount} 人） → {TargetName} (ID={TargetId}，HP {TargetHp}%)：游戏拒绝了这次施放请求。",
+                    categoryLabel,
                     actionName,
                     actionId,
+                    group.Name,
+                    policySummary,
+                    selection.CandidateCount,
                     target.Name,
-                    target.TargetId);
+                    target.TargetId,
+                    targetHpText);
             }
 
             return success;
@@ -582,27 +612,14 @@ public sealed unsafe class GamepadHelperController : IDisposable
 
     /// <summary>
     /// 判断是否要把玩家这次按键完全交给游戏原逻辑（不做任何目标修改）。
-    /// <paramref name="reason"/> 为 true 时给出中文原因，供日志记录和排查。
     /// </summary>
-    private bool ShouldLetGameHandle(ActionKind kind, uint actionId, out string reason)
+    private bool ShouldLetGameHandle(ActionGroup group, out string reason)
     {
         reason = string.Empty;
 
         if (!this.configuration.Enabled)
         {
             reason = "总开关已关闭";
-            return true;
-        }
-
-        if (kind == ActionKind.Raise && !this.configuration.AutoRaise)
-        {
-            reason = "设置“接管复活”已关闭";
-            return true;
-        }
-
-        if (kind == ActionKind.Heal && !this.configuration.AutoHeal)
-        {
-            reason = "设置“接管治疗”已关闭";
             return true;
         }
 
@@ -636,35 +653,35 @@ public sealed unsafe class GamepadHelperController : IDisposable
             return true;
         }
 
-        if (kind == ActionKind.Heal)
+        var (jobId, level, _) = this.snapshotBuilder.GetLocalPlayerSummary();
+        if (!ActionCatalog.IsGroupAvailableForJob(group, jobId, level))
         {
-            var (jobId, _, _) = this.snapshotBuilder.GetLocalPlayerSummary();
-            if (!ActionCatalog.IsHealActionSupportedByJob(jobId, actionId))
-            {
-                reason = "当前职业不支持接管该治疗技能";
-                return true;
-            }
+            reason = "当前职业或等级尚未学会该技能组";
+            return true;
+        }
 
-            if (!this.configuration.IsHealActionEnabledForJob(jobId, actionId))
-            {
-                reason = "该治疗技能在当前职业下已关闭接管";
-                return true;
-            }
+        if (!this.configuration.IsGroupEnabled(group))
+        {
+            reason = "该技能组已关闭接管";
+            return true;
         }
 
         var inParty = this.snapshotBuilder.IsInParty;
 
-        // 单人时治疗不接管，让玩家自己决定（例如自疗、清怪）。复活可以在单人时扫描附近玩家，由 RaiseWithoutParty 控制。
-        if (kind == ActionKind.Heal && !inParty)
+        // 单人时只有复活扫描可以接管；其余指向性队友技能放行，让玩家自己决定（例如自疗、上buff）。
+        if (!inParty)
         {
-            reason = "没有小队时不接管治疗";
-            return true;
-        }
+            if (group.Category != AllyActionCategory.Raise)
+            {
+                reason = "没有小队时不接管该技能组（仅复活扫描可在无小队时接管）";
+                return true;
+            }
 
-        if (kind == ActionKind.Raise && !inParty && !this.configuration.RaiseWithoutParty)
-        {
-            reason = "没有小队，且已关闭“无小队时扫描附近倒地玩家”";
-            return true;
+            if (!this.configuration.RaiseWithoutParty)
+            {
+                reason = "没有小队，且已关闭“无小队时扫描附近倒地玩家”";
+                return true;
+            }
         }
 
         return false;
@@ -672,47 +689,52 @@ public sealed unsafe class GamepadHelperController : IDisposable
 
     /// <summary>
     /// 为玩家按下的技能选择目标。
-    /// <param name="passThroughReason">不为 null 表示当前数据不完整或情况不适合由插件判断，
-    /// 调用方应该把这个原因写进日志，并原样调用游戏原函数；为 null 且返回 null 则表示“按规则没有目标”，应该拦截这次按键。</param>
+    /// <paramref name="passThroughReason"/> 不为 null 表示当前数据不完整或情况不适合由插件判断，
+    /// 调用方应该把这个原因写进日志，并原样调用游戏原函数；为 null 且返回空结果则表示“按规则没有目标”，应该拦截这次按键。
     /// </summary>
-    private PartyMemberSnapshot? SelectTargetForPressedAction(ActionKind kind, out string? passThroughReason)
+    private AllyTargetSelection SelectTargetForPressedAction(ActionGroup group, TargetPolicy policy, out string? passThroughReason)
     {
         passThroughReason = null;
 
-        var inParty = this.snapshotBuilder.IsInParty;
-
-        if (inParty)
+        if (this.snapshotBuilder.IsInParty)
         {
             var partyMembers = this.snapshotBuilder.Build();
             if (partyMembers.Count == 0)
             {
                 // 界面和后端数据还没准备好，不擅自取消玩家的按键。
                 passThroughReason = "小队成员数据暂时不可用";
-                return null;
+                return AllyTargetSelection.None;
             }
 
-            return kind == ActionKind.Raise
-                ? AllyTargetSelector.SelectRaiseTarget(partyMembers, this.configuration.RangeCheck, this.configuration.RaisePriority)
-                : AllyTargetSelector.SelectHealTarget(
-                    partyMembers,
-                    this.configuration.RangeCheck,
-                    this.configuration.HealThresholdPercent,
-                    this.configuration.HealPriority,
-                    this.configuration.HealSelectionMode);
+            return AllyTargetSelector.Select(
+                partyMembers,
+                group.Category,
+                policy,
+                group.CanTargetSelf,
+                this.configuration.RangeCheck);
         }
 
-        if (kind == ActionKind.Heal)
-        {
-            // 单人治疗在 ShouldLetGameHandle 中已被放行；这里是防御性处理。
-            passThroughReason = "没有小队时不接管治疗";
-            return null;
-        }
-
-        // 没有小队时，复活扫描 30 米内其他倒地玩家；范围强制检查（用户的明确要求）。
-        return AllyTargetSelector.SelectRaiseTarget(
+        // 只有复活能在无小队时进入这里（ShouldLetGameHandle 已经检查过）。
+        // 扫描阶段已经只保留 30 米内的倒地玩家，因此这里强制检查距离。
+        return AllyTargetSelector.Select(
             this.snapshotBuilder.BuildNearbyDeadPlayers(),
-            true,
-            this.configuration.RaisePriority);
+            group.Category,
+            policy,
+            group.CanTargetSelf,
+            true);
+    }
+
+    /// <summary>组已启用但没有候选时，生成日志/界面用的原因。</summary>
+    private string BuildNoTargetReason(ActionGroup group, TargetPolicy policy, int candidateCount)
+    {
+        var categoryReason = group.Category switch
+        {
+            AllyActionCategory.Raise => "没有符合策略的复活目标（需要有人倒地、没有复活标记，且满足距离与策略）",
+            AllyActionCategory.Heal => "没有符合策略的治疗目标（需要队友存活、血量低于阈值，且满足距离与策略）",
+            _ => "没有符合策略的队友目标（需要目标存活、满足距离与阈值，以及策略条件）",
+        };
+
+        return $"{categoryReason}；策略「{TargetPolicyDefaults.Describe(policy)}」，通过硬性过滤的候选 {candidateCount} 人";
     }
 
     /// <summary>
@@ -779,11 +801,21 @@ public sealed unsafe class GamepadHelperController : IDisposable
             return;
         }
 
-        if (!this.configuration.Enabled || !this.configuration.AutoRaise)
+        if (!this.configuration.Enabled)
         {
             this.pendingRaise = null;
-            this.RecordHookMessage(now, "已取消即刻咏唱后的自动复活：总开关或“接管复活”已关闭。");
-            this.log.Information("[FF14手柄助手] 取消等待续放的复活：总开关或“接管复活”已关闭。");
+            this.RecordHookMessage(now, "已取消即刻咏唱后的自动复活：总开关已关闭。");
+            this.log.Information("[FF14手柄助手] 取消等待续放的复活：总开关已关闭。");
+            return;
+        }
+
+        if (!ActionCatalog.TryGetInterceptGroup(pending.ActionId, out var pendingGroup)
+            || pendingGroup.Category != AllyActionCategory.Raise
+            || !this.configuration.IsGroupEnabled(pendingGroup))
+        {
+            this.pendingRaise = null;
+            this.RecordHookMessage(now, "已取消即刻咏唱后的自动复活：对应技能组已关闭接管。");
+            this.log.Information("[FF14手柄助手] 取消等待续放的复活：技能组「{GroupName}」已关闭接管。", pending.GroupName);
             return;
         }
 
@@ -875,18 +907,24 @@ public sealed unsafe class GamepadHelperController : IDisposable
                 var message = $"即刻咏唱已生效，已按你的按键继续对 {pending.TargetName} 施放复活。";
                 this.RecordHookMessage(now, message);
                 this.log.Information(
-                    "[FF14手柄助手] 即刻咏唱后继续复活 {Name} (#{ActionId}) 成功。",
+                    "[FF14手柄助手] 即刻咏唱后继续复活 {Name} (#{ActionId}，技能组「{GroupName}」，策略「{PolicyName}」，候选 {CandidateCount} 人，HP {TargetHp}%) 成功。",
                     pending.TargetName,
-                    pending.ActionId);
+                    pending.ActionId,
+                    pending.GroupName,
+                    pending.PolicyName,
+                    pending.CandidateCount,
+                    pending.TargetHpText);
             }
             else
             {
                 var message = $"即刻咏唱已生效，但游戏拒绝了继续复活 {pending.TargetName} 的请求（目标可能已失效、超出距离或状态发生变化）。";
                 this.RecordHookMessage(now, message);
                 this.log.Warning(
-                    "[FF14手柄助手] 即刻咏唱后继续复活 {Name} (#{ActionId}) 被游戏拒绝。",
+                    "[FF14手柄助手] 即刻咏唱后继续复活 {Name} (#{ActionId}，技能组「{GroupName}」，策略「{PolicyName}」) 被游戏拒绝。",
                     pending.TargetName,
-                    pending.ActionId);
+                    pending.ActionId,
+                    pending.GroupName,
+                    pending.PolicyName);
             }
         }
         catch (Exception ex)
@@ -898,6 +936,12 @@ public sealed unsafe class GamepadHelperController : IDisposable
                 this.log.Error(ex, "[FF14手柄助手] 即刻咏唱后继续复活时发生异常");
             }
         }
+    }
+
+    /// <summary>把血量百分比格式化为日志字符串；使用固定的小数点避免系统区域设置影响输出。</summary>
+    private static string FormatHp(PartyMemberSnapshot target)
+    {
+        return (target.HpPercent / 100d).ToString("P1", CultureInfo.InvariantCulture);
     }
 
     /// <summary>
@@ -913,26 +957,37 @@ public sealed unsafe class GamepadHelperController : IDisposable
     /// 以 Information 级别记录“本次按键原样放行”，并带上具体原因。
     /// 这类日志专门用于在游戏内确认：为什么按了技能却没有被接管。
     /// </summary>
-    private void LogPassThrough(uint actionId, string actionName, string kindLabel, string reason)
+    private void LogPassThrough(uint actionId, string actionName, ActionGroup group, string reason)
     {
         this.log.Information(
-            "[FF14手柄助手] 放行本次{KindLabel}「{ActionName}」#{ActionId}：{Reason}；由游戏按原本目标逻辑执行。",
-            kindLabel,
+            "[FF14手柄助手] 放行本次{Category}「{ActionName}」#{ActionId}（技能组「{GroupName}」）：{Reason}；由游戏按原本目标逻辑执行。",
+            ActionCatalog.GetCategoryDisplayName(group.Category),
             actionName,
             actionId,
+            group.Name,
             reason);
     }
 
     /// <summary>
     /// 以 Information 级别记录“本次按键被插件取消”，例如没有合法目标或 MP 不足。
     /// </summary>
-    private void LogCancel(uint actionId, string actionName, string kindLabel, string reason)
+    private void LogCancel(
+        uint actionId,
+        string actionName,
+        ActionGroup group,
+        TargetPolicy policy,
+        int candidateCount,
+        string reason)
     {
+        var policySummary = TargetPolicyDefaults.Describe(policy);
         this.log.Information(
-            "[FF14手柄助手] 取消本次{KindLabel}「{ActionName}」#{ActionId}：{Reason}。",
-            kindLabel,
+            "[FF14手柄助手] 取消本次{Category}「{ActionName}」#{ActionId}（技能组「{GroupName}」，策略「{PolicyName}」，候选 {CandidateCount} 人）：{Reason}。",
+            ActionCatalog.GetCategoryDisplayName(group.Category),
             actionName,
             actionId,
+            group.Name,
+            policySummary,
+            candidateCount,
             reason);
     }
 
@@ -969,28 +1024,19 @@ public sealed unsafe class GamepadHelperController : IDisposable
     /// </summary>
     private void Publish(
         IReadOnlyList<PartyMemberSnapshot> members,
-        PartyMemberSnapshot? raiseTarget,
-        PartyMemberSnapshot? healTarget,
         uint jobId,
         string jobAbbreviation,
         int level,
-        JobActionSet actions,
-        string raiseActionName,
-        string healActionName,
+        IReadOnlyList<UiActionGroupEntry> actionGroups,
         string statusText)
     {
         this.UiState = new UiState
         {
             Members = members,
-            RaiseTarget = raiseTarget,
-            HealTarget = healTarget,
             JobId = jobId,
             JobAbbreviation = jobAbbreviation,
             PlayerLevel = level,
-            RaiseActionId = actions.RaiseActionId,
-            HealActionId = actions.HealActionId,
-            RaiseActionName = raiseActionName,
-            HealActionName = healActionName,
+            ActionGroups = actionGroups,
             StatusText = statusText,
         };
     }
@@ -1124,16 +1170,22 @@ public sealed unsafe class GamepadHelperController : IDisposable
         this.pendingRaise = null;
         this.actionNameCache.Clear();
         this.actionMpCostCache.Clear();
-        this.log.Information("[FF14手柄助手] 技能目标接管已停用：预览更新已停止，钩子与缓存已释放。");
+        this.log.Information("[FF14手柄助手] 技能目标接管已停用：更新已停止，钩子与缓存已释放。");
     }
 
     /// <summary>
     /// 玩家按下复活、并且我们已成功使用即刻咏唱后，需要保存到下一次更新的信息。
+    /// 除了动作和目标外，还保存技能组、策略名与候选数，便于续放日志保持一致。
     /// </summary>
     private readonly record struct PendingRaise(
         uint ActionId,
+        string GroupId,
+        string GroupName,
+        string PolicyName,
+        int CandidateCount,
         ulong TargetId,
         string TargetName,
+        string TargetHpText,
         uint ExtraParam,
         ActionManager.UseActionMode Mode,
         uint ComboRouteId,
