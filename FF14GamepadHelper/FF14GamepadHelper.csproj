@@ -2,17 +2,25 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
     <!-- 版本号：发布新版本时递增。前三位是常规版本号，第四位可留给开发迭代。 -->
-    <Version>0.5.0.0</Version>
+    <Version>0.5.1.0</Version>
 
     <!-- 以下字段会被 DalamudPackager 写入 FF14GamepadHelper.json，显示在插件列表里。 -->
     <!-- 对外公开的署名：建议填写 GitHub 用户名或项目名，不要填写本机用户名。 -->
     <Author>FF14GamepadHelper contributors</Author>
     <Name>FF14手柄助手</Name>
-    <Punchline>FF14 手柄技能目标助手：按下指向性队友技能时，按该技能自己的策略自动选择队友（固定给 T、DPS 类型/职业、仇恨等）。</Punchline>
+    <Punchline>FF14 手柄技能目标助手：按下指向性队友技能时，按该技能自己的策略自动选择队友（固定给 T、职业顺序、仇恨等）。</Punchline>
     <Description>FF14手柄助手（代码命名 FF14GamepadHelper，原名 PadHealer）面向使用手柄的 FF14 玩家，不会自己循环施法。
-当前功能：收录 60 个指向性队友技能组（复活、治疗、护盾与减伤、辅助增益、驱散、位移与特殊，含 70 个动作 ID），覆盖 14 个进阶职业档案（全部基础职业已并入对应进阶职业）；当你按下已启用接管的技能时，插件按“动作 ID → 技能组 → 该技能自己的策略”替换目标。每个技能组有独立开关和自己的策略，不再有共享策略模板：排序依据可自由组合并调整顺序，包括血量、职能顺序、DPS 类型（近战/远敏/法师）、DPS 职业顺序与仇恨，另有“优先给 T / 只给 T”与血量阈值。旧版 5 个复活 + 18 个治疗技能组默认保持启用并沿用旧行为，其余技能组默认关闭。
+当前功能：收录 60 个指向性队友技能组（复活、治疗、护盾与减伤、辅助增益、驱散、位移与特殊，含 70 个动作 ID），覆盖 14 个进阶职业档案（全部基础职业已并入对应进阶职业）；当你按下已启用接管的技能时，插件按“动作 ID → 技能组 → 该技能自己的策略”替换目标。每个技能组有独立开关和自己的策略，不再有共享策略模板：排序依据可自由组合并调整顺序，包括血量、统一的 22 职业顺序与仇恨，另有“优先给 T / 只给 T”与血量阈值。旧版 5 个复活 + 18 个治疗技能组默认保持启用并沿用旧行为，其余技能组默认关闭。
 复活默认按 奶妈 → T → DPS（已有复活标记的玩家会被跳过）；治疗默认选择血量百分比最低且未满血的队友。没有合法目标或 MP 不足时取消本次按键，不回退到传入目标。只有复活类别会在按下时自动使用即刻咏唱。
-剧情辅助器、亲信战友、冒险者小队的 NPC 队友（BattleNpcSubKind.NpcPartyMember）与玩家小队成员一起参与选择；既没有玩家小队也没有 NPC 队友时，只有复活类技能会扫描 30 米内倒地且没有复活标记的玩家。设置窗口合并为单页：按职业列出技能开关，选中技能后在下方直接编辑它的专属策略。</Description>
+剧情辅助器、亲信战友、冒险者小队的 NPC 队友（BattleNpcSubKind.NpcPartyMember）与玩家小队成员一起参与选择；既没有玩家小队也没有 NPC 队友时，只有复活类技能会扫描 30 米内倒地且没有复活标记的玩家。技能配置与插件设置拆为两个独立窗口：技能窗口只列技能卡片，点击卡片上的“设置”在独立浮动窗口中编辑该技能的专属策略；主窗口齿轮打开“插件设置”窗口，默认关闭磨砂、背景更黑，可调 100–150% 字号，并集中 4 条全局接管规则。</Description>
     <Tags>gamepad;helper;targeting;raise;heal;shield;buff;dispel;swiftcast;target-policy;tank;dps;enmity;whm;sch;ast;sge;rdm;smn;pld;blu</Tags>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Glasswork.Dalamud" Version="0.1.0-beta.5" />
+    <!-- Glasswork's glass renderer compiles against the TerraFX assembly Dalamud ships. -->
+    <Reference Include="TerraFX.Interop.Windows">
+      <HintPath>$(DalamudLibPath)TerraFX.Interop.Windows.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
 </Project>

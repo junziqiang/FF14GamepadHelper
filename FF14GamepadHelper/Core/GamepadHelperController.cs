@@ -187,7 +187,6 @@ public sealed unsafe class GamepadHelperController : IDisposable
 
             this.UiState = new UiState
             {
-                Members = UiState.Empty.Members,
                 StatusText = "刷新 FF14手柄助手 技能组状态时发生异常，详情请查看插件日志（/xllog）。",
             };
         }
@@ -229,26 +228,10 @@ public sealed unsafe class GamepadHelperController : IDisposable
 
         var (jobId, level, jobAbbreviation) = this.snapshotBuilder.GetLocalPlayerSummary();
         var inParty = this.snapshotBuilder.IsInParty;
-        var partyMembers = this.snapshotBuilder.Build();
-
-        // 没组队时：附近倒地玩家只用于复活扫描和界面展示；其他指向性队友技能在无小队时会放行。
-        var nearbyDeadPlayers = inParty
-            ? Array.Empty<PartyMemberSnapshot>()
-            : this.snapshotBuilder.BuildNearbyDeadPlayers();
-
-        IReadOnlyList<PartyMemberSnapshot> members = partyMembers;
-        if (!inParty && nearbyDeadPlayers.Count > 0)
-        {
-            var combined = new List<PartyMemberSnapshot>(nearbyDeadPlayers.Count + partyMembers.Count);
-            combined.AddRange(nearbyDeadPlayers);
-            combined.AddRange(partyMembers);
-            members = combined;
-        }
-
         var actionGroups = this.BuildActionGroupEntries(jobId, level);
         var statusText = this.BuildIdleStatus(now, inParty, jobId, level);
 
-        this.Publish(members, jobId, jobAbbreviation, level, actionGroups, statusText);
+        this.Publish(jobId, jobAbbreviation, level, actionGroups, statusText);
     }
 
     /// <summary>为当前职业生成主窗口/设置窗口要显示的技能组摘要。</summary>
@@ -1023,7 +1006,6 @@ public sealed unsafe class GamepadHelperController : IDisposable
     /// 每次整体替换对象，界面拿到的始终是完整一致的快照。
     /// </summary>
     private void Publish(
-        IReadOnlyList<PartyMemberSnapshot> members,
         uint jobId,
         string jobAbbreviation,
         int level,
@@ -1032,7 +1014,6 @@ public sealed unsafe class GamepadHelperController : IDisposable
     {
         this.UiState = new UiState
         {
-            Members = members,
             JobId = jobId,
             JobAbbreviation = jobAbbreviation,
             PlayerLevel = level,

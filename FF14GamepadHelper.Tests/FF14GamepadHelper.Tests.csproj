@@ -12,7 +12,6 @@
     <Compile Include="..\FF14GamepadHelper\Core\PartyCompositionRules.cs" Link="Core\PartyCompositionRules.cs" />
     <Compile Include="..\FF14GamepadHelper\Core\JobRules.cs" Link="Core\JobRules.cs" />
     <Compile Include="..\FF14GamepadHelper\Core\ActionCatalog.cs" Link="Core\ActionCatalog.cs" />
-    <Compile Include="..\FF14GamepadHelper\Core\PriorityRules.cs" Link="Core\PriorityRules.cs" />
     <Compile Include="..\FF14GamepadHelper\Core\AllyTargetSelector.cs" Link="Core\AllyTargetSelector.cs" />
     <Compile Include="..\FF14GamepadHelper\Core\TargetPolicy.cs" Link="Core\TargetPolicy.cs" />
     <!-- 配置模型（纯数据/迁移/校验部分）；不包含依赖 Dalamud 的 Configuration.cs。 -->

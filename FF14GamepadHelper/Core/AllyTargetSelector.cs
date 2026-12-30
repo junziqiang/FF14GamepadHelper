@@ -152,6 +152,11 @@ public static class AllyTargetSelector
             return false;
         }
 
+        if (policy.ExcludedJobs != null && policy.ExcludedJobs.Contains(ActionCatalog.NormalizeJobId(candidate.JobId)))
+        {
+            return false;
+        }
+
         if (!canTargetSelf && candidate.IsSelf)
         {
             return false;
@@ -204,9 +209,7 @@ public static class AllyTargetSelector
             int compare = key switch
             {
                 TargetSortKey.LowestHp => CompareHp(a, b),
-                TargetSortKey.RoleOrder => CompareRole(a, b, policy.RoleOrder),
-                TargetSortKey.DpsCategory => CompareDpsCategory(a, b, policy.DpsCategoryOrder),
-                TargetSortKey.DpsJob => CompareDpsJob(a, b, policy.DpsJobOrder),
+                TargetSortKey.JobOrder => CompareJobOrder(a, b, policy),
                 TargetSortKey.Enmity => b.Enmity.CompareTo(a.Enmity),
                 _ => 0,
             };
@@ -226,48 +229,24 @@ public static class AllyTargetSelector
         return ((ulong)a.CurrentHp * b.MaxHp).CompareTo((ulong)b.CurrentHp * a.MaxHp);
     }
 
-    private static int CompareRole(PartyMemberSnapshot a, PartyMemberSnapshot b, IReadOnlyList<PartyRole> roleOrder)
+    private static int CompareJobOrder(PartyMemberSnapshot a, PartyMemberSnapshot b, TargetPolicy policy)
     {
-        return PriorityRules
-            .GetRoleRank(a.Role, roleOrder, roleOrder)
-            .CompareTo(PriorityRules.GetRoleRank(b.Role, roleOrder, roleOrder));
-    }
-
-    private static int CompareDpsCategory(
-        PartyMemberSnapshot a,
-        PartyMemberSnapshot b,
-        IReadOnlyList<DpsCategory> categoryOrder)
-    {
-        return GetDpsCategoryRank(a, categoryOrder).CompareTo(GetDpsCategoryRank(b, categoryOrder));
-    }
-
-    private static int GetDpsCategoryRank(PartyMemberSnapshot member, IReadOnlyList<DpsCategory> categoryOrder)
-    {
-        // 非 DPS 或未知职业排在所有 DPS 大类之后；同为非 DPS 时相等，继续下一项排序依据。
-        if (!JobRules.TryGetDpsCategory(member.JobId, out var category))
+        // 按职业顺序比较到两位 T 时，仍优先选择另一位 T，自己排在其后。
+        // 只有比较走到 JobOrder 这一项才会生效；排在它前面的血量/仇恨等依据仍先决定结果。
+        if (policy.PreferOtherTank
+            && a.Role == PartyRole.Tank
+            && b.Role == PartyRole.Tank
+            && a.IsSelf != b.IsSelf)
         {
-            return categoryOrder.Count;
+            return a.IsSelf ? 1 : -1;
         }
 
-        for (var i = 0; i < categoryOrder.Count; i++)
-        {
-            if (categoryOrder[i] == category)
-            {
-                return i;
-            }
-        }
-
-        return categoryOrder.Count;
+        return GetJobRank(a, policy.JobOrder).CompareTo(GetJobRank(b, policy.JobOrder));
     }
 
-    private static int CompareDpsJob(PartyMemberSnapshot a, PartyMemberSnapshot b, IReadOnlyList<uint> jobOrder)
+    private static int GetJobRank(PartyMemberSnapshot member, IReadOnlyList<uint> jobOrder)
     {
-        return GetDpsJobRank(a, jobOrder).CompareTo(GetDpsJobRank(b, jobOrder));
-    }
-
-    private static int GetDpsJobRank(PartyMemberSnapshot member, IReadOnlyList<uint> jobOrder)
-    {
-        // 只对名单中的 DPS 职业排位；T、奶妈与未知职业排最后。
+        // 名单包含全部进阶战斗职业；不在名单中的职业排最后。
         var jobId = ActionCatalog.NormalizeJobId(member.JobId);
         for (var i = 0; i < jobOrder.Count; i++)
         {

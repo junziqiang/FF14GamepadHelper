@@ -36,6 +36,14 @@ PartyMemberSnapshot Member(
     uint jobId = 0,
     int enmity = 0)
 {
+    var resolvedJobId = jobId != 0
+        ? jobId
+        : role switch
+        {
+            PartyRole.Tank => 19,
+            PartyRole.Healer => 24,
+            _ => 22,
+        };
     return new PartyMemberSnapshot
     {
         PartyIndex = index,
@@ -49,8 +57,8 @@ PartyMemberSnapshot Member(
         TargetId = targetId == 1000 ? (ulong)(100 + index) : targetId,
         IsSelf = isSelf,
         ContentId = contentId,
-        JobId = jobId,
-        JobAbbreviation = $"J{jobId}",
+        JobId = resolvedJobId,
+        JobAbbreviation = $"J{resolvedJobId}",
         Enmity = enmity,
     };
 }
@@ -117,47 +125,37 @@ Check(JobRules.CanUseSwiftcast(40, 90) && JobRules.CanUseSwiftcast(6, 18), "贤�
 Check(JobRules.CanUseSwiftcast(35, 18) && JobRules.CanUseSwiftcast(27, 18) && JobRules.CanUseSwiftcast(26, 18), "赤魔 / 召唤 / 秘术达到等级后可自动使用即刻咏唱");
 Check(!JobRules.CanUseSwiftcast(21, 90) && !JobRules.CanUseSwiftcast(19, 90) && !JobRules.CanUseSwiftcast(36, 90), "没有复活技能的职业不会自动使用即刻咏唱");
 
-// ---------- DPS 大类 / 职业顺序 ----------
-Check(JobRules.TryGetDpsCategory(22, out var drgCategory) && drgCategory == DpsCategory.Melee, "龙骑士是近战 DPS");
-Check(JobRules.TryGetDpsCategory(2, out var pglCategory) && pglCategory == DpsCategory.Melee, "格斗家并入武僧后仍归为近战 DPS");
-Check(JobRules.TryGetDpsCategory(23, out var brdCategory) && brdCategory == DpsCategory.RangedPhysical, "吟游诗人是远敏 DPS");
-Check(JobRules.TryGetDpsCategory(38, out var dncCategory) && dncCategory == DpsCategory.RangedPhysical, "舞者是远敏 DPS");
-Check(JobRules.TryGetDpsCategory(25, out var blmCategory) && blmCategory == DpsCategory.Caster, "黑魔法师是法师 DPS");
-Check(JobRules.TryGetDpsCategory(42, out var pctCategory) && pctCategory == DpsCategory.Caster, "绘灵法师是法师 DPS");
-Check(JobRules.TryGetDpsCategory(36, out var bluCategory) && bluCategory == DpsCategory.Caster, "青魔法师是法师 DPS");
-Check(!JobRules.TryGetDpsCategory(19, out _) && !JobRules.TryGetDpsCategory(24, out _) && !JobRules.TryGetDpsCategory(6, out _), "T 与奶妈没有 DPS 大类");
+// ---------- 全部职业顺序 ----------
+var expectedTankOrder = new uint[] { 19, 21, 32, 37 };
+var expectedHealerOrder = new uint[] { 24, 28, 33, 40 };
+var expectedDpsOrder = new uint[] { 22, 20, 30, 34, 39, 41, 23, 31, 38, 25, 27, 35, 42, 36 };
+var expectedSupportJobOrder = expectedTankOrder.Concat(expectedHealerOrder).Concat(expectedDpsOrder).ToArray();
+var expectedRaiseJobOrder = expectedHealerOrder.Concat(expectedTankOrder).Concat(expectedDpsOrder).ToArray();
+var expectedHealJobOrder = expectedTankOrder.Concat(expectedDpsOrder).Concat(expectedHealerOrder).ToArray();
 Check(
-    JobRules.DefaultDpsCategoryOrder.SequenceEqual(new[] { DpsCategory.Melee, DpsCategory.RangedPhysical, DpsCategory.Caster }),
-    "默认 DPS 大类顺序为 近战 → 远敏 → 法师");
-Check(
-    JobRules.DefaultDpsJobOrder.Count == 14
-    && JobRules.DefaultDpsJobOrder.Distinct().Count() == 14
-    && JobRules.DefaultDpsJobOrder.All(id => ActionCatalog.NormalizeJobId(id) == id)
-    && JobRules.DefaultDpsJobOrder.All(id => JobRules.TryGetDpsCategory(id, out _)),
-    "默认 DPS 职业顺序包含 14 个不重复的进阶 DPS 职业（不含已并入的基础职业）");
-Check(
-    JobRules.DefaultDpsCategoryOrder.Select(JobRules.GetDpsCategoryDisplayName).SequenceEqual(new[] { "近战", "远敏", "法师" }),
-    "DPS 大类中文名正确");
+    JobRules.GetDefaultJobOrder(AllyActionCategory.Raise).SequenceEqual(expectedRaiseJobOrder)
+    && JobRules.GetDefaultJobOrder(AllyActionCategory.Heal).SequenceEqual(expectedHealJobOrder)
+    && JobRules.GetDefaultJobOrder(AllyActionCategory.SupportBuff).SequenceEqual(expectedSupportJobOrder)
+    && expectedSupportJobOrder.Length == 22
+    && expectedSupportJobOrder.Distinct().Count() == 22
+    && expectedSupportJobOrder.All(id => ActionCatalog.NormalizeJobId(id) == id),
+    "默认职业顺序包含全部 22 个进阶战斗职业：复活奶妈优先、治疗 T 优先、其余 T → 奶妈 → DPS");
 
-var normalizedCategories = JobRules.NormalizeDpsCategoryOrder(new[] { DpsCategory.Caster, DpsCategory.Caster, (DpsCategory)99, DpsCategory.Melee });
+var partialJobOrder = JobRules.NormalizeJobOrder(new uint[] { 38, 22, 22, 999, 24 }, expectedSupportJobOrder);
 Check(
-    normalizedCategories.SequenceEqual(new[] { DpsCategory.Caster, DpsCategory.Melee, DpsCategory.RangedPhysical }),
-    "DPS 大类顺序去重、丢弃非法值并补全缺失大类");
-Check(
-    JobRules.NormalizeDpsCategoryOrder(null).SequenceEqual(JobRules.DefaultDpsCategoryOrder),
-    "DPS 大类顺序为 null 时回退默认值");
-
-var partialJobOrder = JobRules.NormalizeDpsJobOrder(new uint[] { 38, 22, 22, 999, 19 });
-Check(
-    partialJobOrder.Count == 14
-    && partialJobOrder.Take(3).SequenceEqual(new uint[] { 38, 22, 20 })
+    partialJobOrder.Count == 22
+    && partialJobOrder.Take(3).SequenceEqual(new uint[] { 38, 22, 24 })
     && !partialJobOrder.Contains(999)
-    && !partialJobOrder.Contains(19)
-    && partialJobOrder.Distinct().Count() == 14,
-    "DPS 职业顺序保留合法自定义顺序、去重，并补齐其余 DPS 职业");
+    && partialJobOrder.Distinct().Count() == 22,
+    "职业顺序保留合法自定义顺序、去重，并按默认顺序补齐全部 22 个职业");
 Check(
-    JobRules.NormalizeDpsJobOrder(null).SequenceEqual(JobRules.DefaultDpsJobOrder),
-    "DPS 职业顺序为 null 时回退默认顺序");
+    JobRules.NormalizeJobOrder(null, expectedSupportJobOrder).SequenceEqual(expectedSupportJobOrder),
+    "职业顺序为 null 时回退到完整默认顺序");
+Check(
+    JobRules.NormalizeJobOrder(new uint[] { 24, 19 }, expectedRaiseJobOrder)
+        .Skip(2)
+        .SequenceEqual(expectedRaiseJobOrder.Where(id => id != 24 && id != 19)),
+    "职业顺序按该技能类别的默认顺序补齐缺失职业");
 
 // =====================================================================
 // 技能组表（ActionCatalog）
@@ -296,6 +294,13 @@ Check(ActionCatalog.TryGetInterceptGroup(7571, out var rescue) && rescue.CanTarg
 Check(ActionCatalog.TryGetInterceptGroup(16006, out var dancePartner) && dancePartner.CanTargetSelf == false, "闭式舞姿 16006 不可对自己使用");
 Check(ActionCatalog.TryGetInterceptGroup(24285, out var kardia) && kardia.CanTargetSelf, "心关 24285 可对自己使用");
 Check(ActionCatalog.TryGetInterceptGroup(3612, out var synastry) && synastry.CanTargetSelf == false, "星位合图 3612 不可对自己使用");
+Check(
+    ActionCatalog.TryGetInterceptGroup(3541, out var clemency)
+    && clemency.Name == "深仁厚泽"
+    && clemency.CanTargetSelf
+    && clemency.JobIds.SequenceEqual(new uint[] { 19 }),
+    "深仁厚泽 3541 可由骑士对自己使用");
+Check(ActionCatalog.TryGetInterceptGroup(27, out var cover) && cover.Name == "保护" && !cover.CanTargetSelf, "保护 27 不可对自己使用");
 Check(ActionCatalog.TryGetInterceptGroup(155, out var aetherial) && aetherial.JobIds.SequenceEqual(new uint[] { 25 }), "以太步 155 只保留黑魔法师（咒术师已并入）");
 Check(ActionCatalog.TryGetInterceptGroup(1, out _) == false && ActionCatalog.TryGetInterceptGroup(0, out _) == false && ActionCatalog.TryGetInterceptGroup(25868, out _) == false, "不在表中的动作不接管");
 
@@ -357,69 +362,39 @@ Check(
     "技能分类中文名正确");
 
 // =====================================================================
-// 职能顺序规则（PriorityRules）
-// =====================================================================
-Check(
-    PriorityRules.IsValidOrder(PriorityRules.DefaultRaiseOrder)
-    && PriorityRules.IsValidOrder(PriorityRules.DefaultHealOrder)
-    && PriorityRules.IsValidOrder(PriorityRules.DefaultSupportOrder)
-    && !PriorityRules.IsValidOrder(null)
-    && !PriorityRules.IsValidOrder(new[] { PartyRole.Tank, PartyRole.Dps })
-    && !PriorityRules.IsValidOrder(new[] { PartyRole.Tank, PartyRole.Dps, PartyRole.Dps })
-    && !PriorityRules.IsValidOrder(new[] { PartyRole.Tank, PartyRole.Dps, (PartyRole)99 }),
-    "职能顺序必须恰好包含 T、奶妈、DPS 各一次");
-var normalizedRaise = PriorityRules.NormalizeOrder(null, PriorityRules.DefaultRaiseOrder);
-var normalizedHeal = PriorityRules.NormalizeOrder(new[] { PartyRole.Healer, PartyRole.Healer, PartyRole.Dps }, PriorityRules.DefaultHealOrder);
-Check(
-    PriorityRules.FormatOrder(normalizedRaise) == "奶妈 → T → DPS"
-    && PriorityRules.FormatOrder(normalizedHeal) == "T → DPS → 奶妈",
-    "缺失或重复的职能顺序回退到传入的默认顺序");
-Check(
-    PriorityRules.FormatOrder(PriorityRules.DefaultRaiseOrder) == "奶妈 → T → DPS"
-    && PriorityRules.FormatOrder(PriorityRules.DefaultHealOrder) == "T → DPS → 奶妈"
-    && PriorityRules.FormatOrder(PriorityRules.DefaultSupportOrder) == "T → 奶妈 → DPS",
-    "三套默认职能顺序分别为 复活 H→T→DPS、治疗 T→DPS→H、辅助 T→H→DPS");
-Check(
-    PriorityRules.GetRoleRank(PartyRole.Dps, new[] { PartyRole.Dps, PartyRole.Tank, PartyRole.Healer }, PriorityRules.DefaultRaiseOrder) == 0
-    && PriorityRules.GetRoleRank(PartyRole.Healer, null, PriorityRules.DefaultHealOrder) == 2
-    && PriorityRules.GetRoleRank(PartyRole.Tank, new[] { PartyRole.Tank, PartyRole.Dps }, PriorityRules.DefaultSupportOrder) == 0,
-    "职能名次按合法顺序计算，非法顺序回退到默认顺序");
-Check(PriorityRules.RoleDisplayName(PartyRole.Tank) == "T" && PriorityRules.RoleDisplayName(PartyRole.Healer) == "奶妈" && PriorityRules.RoleDisplayName(PartyRole.Dps) == "DPS", "职能显示名正确");
-
-// =====================================================================
 // 每技能策略（TargetPolicy / TargetPolicyDefaults）
 // =====================================================================
 Check(!TargetPolicyDefaults.FixedPartnerEnabled, "固定搭档功能仍处于隐藏状态");
 
 var defaultRaise = TargetPolicyDefaults.CreateDefault(AllyActionCategory.Raise);
 Check(
-    defaultRaise.SortOrder.SequenceEqual(new[] { TargetSortKey.RoleOrder, TargetSortKey.LowestHp })
-    && defaultRaise.RoleOrder.SequenceEqual(PriorityRules.DefaultRaiseOrder)
+    defaultRaise.SortOrder.SequenceEqual(new[] { TargetSortKey.JobOrder, TargetSortKey.LowestHp })
+    && defaultRaise.JobOrder.SequenceEqual(JobRules.GetDefaultJobOrder(AllyActionCategory.Raise))
     && !defaultRaise.UseThreshold
     && defaultRaise.ThresholdPercent == 100
     && defaultRaise.TankPreference == TankPreference.None,
-    "复活默认策略：职能顺序 → 血量，不启用阈值，不限定 T");
+    "复活默认策略：职业顺序 → 血量，不启用阈值，不限定 T");
 var defaultHeal = TargetPolicyDefaults.CreateDefault(AllyActionCategory.Heal);
 Check(
-    defaultHeal.SortOrder.SequenceEqual(new[] { TargetSortKey.LowestHp, TargetSortKey.RoleOrder })
-    && defaultHeal.RoleOrder.SequenceEqual(PriorityRules.DefaultHealOrder)
+    defaultHeal.SortOrder.SequenceEqual(new[] { TargetSortKey.LowestHp, TargetSortKey.JobOrder })
+    && defaultHeal.JobOrder.SequenceEqual(JobRules.GetDefaultJobOrder(AllyActionCategory.Heal))
     && defaultHeal.UseThreshold
     && defaultHeal.ThresholdPercent == 100,
-    "治疗默认策略：血量 → 职能顺序，启用 100% 阈值");
+    "治疗默认策略：血量 → 职业顺序，启用 100% 阈值");
 var defaultSupport = TargetPolicyDefaults.CreateDefault(AllyActionCategory.SupportBuff);
 Check(
-    defaultSupport.SortOrder.SequenceEqual(new[] { TargetSortKey.RoleOrder, TargetSortKey.LowestHp })
-    && defaultSupport.RoleOrder.SequenceEqual(PriorityRules.DefaultSupportOrder)
+    defaultSupport.SortOrder.SequenceEqual(new[] { TargetSortKey.JobOrder, TargetSortKey.LowestHp })
+    && defaultSupport.JobOrder.SequenceEqual(JobRules.GetDefaultJobOrder(AllyActionCategory.SupportBuff))
     && !defaultSupport.UseThreshold,
-    "辅助/护盾默认策略：职能顺序 → 血量，不启用阈值");
+    "辅助/护盾默认策略：职业顺序 → 血量，不启用阈值");
 Check(
-    new[] { defaultRaise, defaultHeal, defaultSupport }.All(p => p.DpsCategoryOrder.SequenceEqual(JobRules.DefaultDpsCategoryOrder) && p.DpsJobOrder.Count == 14),
-    "默认策略包含完整的 DPS 类型与职业顺序（DPS 依据默认不参与排序）");
+    new[] { defaultRaise, defaultHeal, defaultSupport }.All(p => p.JobOrder.Count == 22 && p.PreferOtherTank && p.ExcludedJobs.Count == 0),
+    "默认策略包含完整 22 职业顺序、默认开启优先另一个 T、不排除职业");
 
 var normalizedPolicy = defaultHeal.Clone();
-normalizedPolicy.SortOrder = new List<TargetSortKey> { TargetSortKey.LowestHp, (TargetSortKey)99, TargetSortKey.LowestHp, TargetSortKey.DpsJob };
+normalizedPolicy.SortOrder = new List<TargetSortKey> { TargetSortKey.LowestHp, (TargetSortKey)99, TargetSortKey.LowestHp, TargetSortKey.JobOrder };
 TargetPolicyDefaults.Normalize(normalizedPolicy, AllyActionCategory.Heal);
-Check(normalizedPolicy.SortOrder.SequenceEqual(new[] { TargetSortKey.LowestHp, TargetSortKey.DpsJob }), "排序依据丢弃非法值与重复项并保留顺序");
+Check(normalizedPolicy.SortOrder.SequenceEqual(new[] { TargetSortKey.LowestHp, TargetSortKey.JobOrder }), "排序依据丢弃非法值与重复项并保留顺序");
 normalizedPolicy.SortOrder = new List<TargetSortKey>();
 TargetPolicyDefaults.Normalize(normalizedPolicy, AllyActionCategory.Heal);
 Check(normalizedPolicy.SortOrder.SequenceEqual(defaultHeal.SortOrder), "排序依据为空时回退到该类别默认顺序");
@@ -436,21 +411,19 @@ TargetPolicyDefaults.Normalize(clampPolicy, AllyActionCategory.SupportBuff);
 Check(clampPolicy.ThresholdPercent == 1, "策略阈值下限 clamp 到 1");
 
 var malformedPolicy = defaultSupport.Clone();
-malformedPolicy.RoleOrder = null!;
-malformedPolicy.DpsCategoryOrder = new List<DpsCategory> { DpsCategory.Caster, DpsCategory.Caster, (DpsCategory)77 };
-malformedPolicy.DpsJobOrder = new List<uint> { 38, 38, 999 };
+malformedPolicy.JobOrder = new List<uint> { 38, 38, 999 };
+malformedPolicy.ExcludedJobs = new List<uint> { 38, 38, 999, 19 };
 malformedPolicy.TankPreference = (TankPreference)99;
 malformedPolicy.FixedPartnerMode = FixedPartnerMode.PreferPartner;
 malformedPolicy.FixedPartnerContentId = 12345;
 malformedPolicy.FixedPartnerName = "  搭档  ";
 TargetPolicyDefaults.Normalize(malformedPolicy, AllyActionCategory.SupportBuff);
-Check(malformedPolicy.RoleOrder.SequenceEqual(PriorityRules.DefaultSupportOrder), "非法职能顺序回退到类别默认顺序");
 Check(
-    malformedPolicy.DpsCategoryOrder.SequenceEqual(new[] { DpsCategory.Caster, DpsCategory.Melee, DpsCategory.RangedPhysical })
-    && malformedPolicy.DpsJobOrder.Count == 14
-    && malformedPolicy.DpsJobOrder[0] == 38
-    && malformedPolicy.DpsJobOrder.Distinct().Count() == 14,
-    "DPS 大类/职业顺序规范化：去重、丢弃非法值并补全所有 DPS 职业");
+    malformedPolicy.JobOrder.Count == 22
+    && malformedPolicy.JobOrder[0] == 38
+    && malformedPolicy.JobOrder.Distinct().Count() == 22,
+    "职业顺序规范化：去重、丢弃非法值并补全全部 22 个职业");
+Check(malformedPolicy.ExcludedJobs.SequenceEqual(new uint[] { 38, 19 }), "排除职业列表去重、丢弃非法值");
 Check(malformedPolicy.TankPreference == TankPreference.None, "非法的固定给 T 选项回退为不指定");
 Check(
     malformedPolicy.FixedPartnerMode == FixedPartnerMode.None
@@ -459,36 +432,46 @@ Check(
     "固定搭档隐藏时清理搭档模式、ContentId 与名字");
 
 var cloneSource = defaultSupport.Clone();
-cloneSource.SortOrder = new List<TargetSortKey> { TargetSortKey.DpsJob, TargetSortKey.Enmity };
-cloneSource.RoleOrder = new List<PartyRole> { PartyRole.Dps, PartyRole.Healer, PartyRole.Tank };
+cloneSource.SortOrder = new List<TargetSortKey> { TargetSortKey.JobOrder, TargetSortKey.Enmity };
 cloneSource.UseThreshold = true;
 cloneSource.ThresholdPercent = 85;
 cloneSource.TankPreference = TankPreference.TankOnly;
-cloneSource.DpsJobOrder = new List<uint> { 23, 25 };
+cloneSource.JobOrder = new List<uint> { 23, 25 };
+cloneSource.PreferOtherTank = false;
+cloneSource.ExcludedJobs = new List<uint> { 30 };
 var clone = cloneSource.Clone();
 Check(
     clone.SortOrder.SequenceEqual(cloneSource.SortOrder)
-    && clone.RoleOrder.SequenceEqual(cloneSource.RoleOrder)
-    && clone.DpsJobOrder.SequenceEqual(cloneSource.DpsJobOrder)
+    && clone.JobOrder.SequenceEqual(cloneSource.JobOrder)
     && clone.UseThreshold == cloneSource.UseThreshold
     && clone.ThresholdPercent == 85
     && clone.TankPreference == TankPreference.TankOnly
+    && clone.PreferOtherTank == cloneSource.PreferOtherTank
+    && clone.ExcludedJobs.SequenceEqual(cloneSource.ExcludedJobs)
     && !ReferenceEquals(clone.SortOrder, cloneSource.SortOrder)
-    && !ReferenceEquals(clone.RoleOrder, cloneSource.RoleOrder)
-    && !ReferenceEquals(clone.DpsJobOrder, cloneSource.DpsJobOrder),
+    && !ReferenceEquals(clone.JobOrder, cloneSource.JobOrder)
+    && !ReferenceEquals(clone.ExcludedJobs, cloneSource.ExcludedJobs),
     "Clone 深拷贝全部策略数据");
-clone.RoleOrder[0] = PartyRole.Tank;
-clone.DpsJobOrder[0] = 999;
-Check(cloneSource.RoleOrder[0] == PartyRole.Dps && cloneSource.DpsJobOrder[0] == 23, "修改克隆策略不影响源策略");
+clone.JobOrder[0] = 999;
+clone.ExcludedJobs[0] = 999;
+Check(cloneSource.JobOrder[0] == 23 && cloneSource.ExcludedJobs[0] == 30, "修改克隆策略不影响源策略");
 Check(TargetPolicyDefaults.EqualsValue(defaultSupport, TargetPolicyDefaults.CreateDefault(AllyActionCategory.SupportBuff)), "内容相同的默认策略判定为相等");
 clone.ThresholdPercent = 50;
 Check(!TargetPolicyDefaults.EqualsValue(clone, cloneSource), "阈值不同判定为不相等");
 Check(TargetPolicyDefaults.EqualsValue(defaultSupport, null) == false, "与 null 比较不相等");
+var excludedOnly = defaultSupport.Clone();
+excludedOnly.ExcludedJobs.Add(30);
+var otherTOff = defaultSupport.Clone();
+otherTOff.PreferOtherTank = false;
 Check(
-    TargetPolicyDefaults.Describe(defaultHeal) == "血量 → 职能"
-    && TargetPolicyDefaults.Describe(defaultSupport) == "职能 → 血量"
-    && TargetPolicyDefaults.Describe(cloneSource) == "只给 T · DPS职业 → 仇恨"
-    && TargetPolicyDefaults.Describe(SupportPolicy(p => p.TankPreference = TankPreference.PreferTank)) == "优先给 T · 职能 → 血量",
+    !TargetPolicyDefaults.EqualsValue(defaultSupport, excludedOnly)
+    && !TargetPolicyDefaults.EqualsValue(defaultSupport, otherTOff),
+    "职业排除或优先另一个 T 开关不同，判定为不相等");
+Check(
+    TargetPolicyDefaults.Describe(defaultHeal) == "血量 → 职业"
+    && TargetPolicyDefaults.Describe(defaultSupport) == "职业 → 血量"
+    && TargetPolicyDefaults.Describe(cloneSource) == "只给 T · 职业 → 仇恨"
+    && TargetPolicyDefaults.Describe(SupportPolicy(p => p.TankPreference = TankPreference.PreferTank)) == "优先给 T · 职业 → 血量",
     "策略摘要生成正确");
 
 // =====================================================================
@@ -529,7 +512,7 @@ party = new[] { Member(0, PartyRole.Healer, 0, 1000, dead: true, inRange: false)
 pick = SelectAlly(party, AllyActionCategory.Raise, RaisePolicy(), requireInRange: true);
 Check(ReferenceEquals(pick.Target, deadTank) && pick.CandidateCount == 1, "开启距离检查时跳过 30 米外的奶妈，选择可施法的 T");
 pick = SelectAlly(party, AllyActionCategory.Raise, RaisePolicy(), requireInRange: false);
-Check(ReferenceEquals(pick.Target, party[0]) && pick.CandidateCount == 2, "关闭距离检查时仍按职能优先级选奶妈");
+Check(ReferenceEquals(pick.Target, party[0]) && pick.CandidateCount == 2, "关闭距离检查时仍按职业顺序选奶妈");
 
 party = new[] { Member(0, PartyRole.Healer, 0, 1000, dead: true, targetId: 0), deadTank };
 pick = SelectAlly(party, AllyActionCategory.Raise, RaisePolicy());
@@ -546,11 +529,11 @@ Check(pick.Target == null, "没有倒地队友时不复活");
 pick = SelectAlly(party, AllyActionCategory.Raise, null!);
 Check(pick.Target == null && pick.CandidateCount == 0, "策略为 null 时返回空结果");
 
-var customRaiseOrder = new[] { PartyRole.Dps, PartyRole.Tank, PartyRole.Healer };
-pick = SelectAlly(new[] { deadHealer, deadTank, deadDps1 }, AllyActionCategory.Raise, RaisePolicy(p => p.RoleOrder = new List<PartyRole>(customRaiseOrder)));
-Check(ReferenceEquals(pick.Target, deadDps1), "自定义复活职能顺序：DPS 可以排到最前");
-pick = SelectAlly(new[] { deadHealer, deadTank, deadDps1 }, AllyActionCategory.Raise, RaisePolicy(p => p.SortOrder = new List<TargetSortKey> { TargetSortKey.DpsJob, TargetSortKey.RoleOrder }));
-Check(pick.Target != null, "复活策略可以加入 DPS 职业排序依据（T/奶妈排在 DPS 之后，不会丢失目标）");
+var customRaiseJobOrder = new uint[] { 22, 19, 24 };
+pick = SelectAlly(new[] { deadHealer, deadTank, deadDps1 }, AllyActionCategory.Raise, RaisePolicy(p => p.JobOrder = new List<uint>(customRaiseJobOrder)));
+Check(ReferenceEquals(pick.Target, deadDps1), "自定义复活职业顺序：DPS 可以排到最前");
+pick = SelectAlly(new[] { deadHealer, deadTank, deadDps1 }, AllyActionCategory.Raise, RaisePolicy(p => p.SortOrder = new List<TargetSortKey> { TargetSortKey.JobOrder, TargetSortKey.LowestHp }));
+Check(pick.Target != null, "复活策略可以加入职业排序依据，不会丢失目标");
 
 var deadSelf = Member(0, PartyRole.Healer, 0, 1000, dead: true, isSelf: true);
 pick = SelectAlly(new[] { deadSelf, deadTank }, AllyActionCategory.Raise, RaisePolicy(), canTargetSelf: false);
@@ -578,7 +561,7 @@ healParty = new[]
     Member(2, PartyRole.Tank, 500, 1000),
 };
 healPick = SelectAlly(healParty, AllyActionCategory.Heal, HealPolicy());
-Check(ReferenceEquals(healPick.Target, healParty[2]), "血量百分比相同：治疗默认职能顺序 T 优先");
+Check(ReferenceEquals(healPick.Target, healParty[2]), "血量百分比相同：治疗默认职业顺序 T 优先");
 
 healParty = new[]
 {
@@ -594,7 +577,7 @@ healParty = new[]
     Member(1, PartyRole.Dps, 500, 1000),
 };
 healPick = SelectAlly(healParty, AllyActionCategory.Heal, HealPolicy());
-Check(ReferenceEquals(healPick.Target, healParty[0]), "血量与职能都相同：小队顺序靠前的优先");
+Check(ReferenceEquals(healPick.Target, healParty[0]), "血量与职业都相同：小队顺序靠前的优先");
 
 healPick = SelectAlly(new[] { Member(0, PartyRole.Tank, 1000, 1000), Member(1, PartyRole.Healer, 1000, 1000) }, AllyActionCategory.Heal, HealPolicy());
 Check(healPick.Target == null && healPick.CandidateCount == 0, "全员满血：不选择治疗目标");
@@ -632,39 +615,39 @@ Check(healPick.Target != null && healPick.Target.PartyIndex == 1, "不可对自�
 healPick = SelectAlly(new[] { hurtSelf, Member(1, PartyRole.Dps, 1000, 1000) }, AllyActionCategory.Heal, HealPolicy(), canTargetSelf: false);
 Check(healPick.Target == null, "不可对自己使用且其他队友满血时不选择目标");
 
-// 治疗先按职能顺序
-var roleFirstOrder = new[] { PartyRole.Healer, PartyRole.Dps, PartyRole.Tank };
-var roleFirstParty = new[]
+// 治疗先按职业顺序
+var healerFirstJobs = new uint[] { 24, 22, 19 };
+var healerFirstParty = new[]
 {
     Member(0, PartyRole.Tank, 300, 1000),
     Member(1, PartyRole.Dps, 500, 1000),
     Member(2, PartyRole.Healer, 900, 1000),
 };
-healPick = SelectAlly(roleFirstParty, AllyActionCategory.Heal, HealPolicy(p =>
+healPick = SelectAlly(healerFirstParty, AllyActionCategory.Heal, HealPolicy(p =>
 {
-    p.RoleOrder = new List<PartyRole>(roleFirstOrder);
-    p.SortOrder = new List<TargetSortKey> { TargetSortKey.RoleOrder, TargetSortKey.LowestHp };
+    p.JobOrder = new List<uint>(healerFirstJobs);
+    p.SortOrder = new List<TargetSortKey> { TargetSortKey.JobOrder, TargetSortKey.LowestHp };
 }));
-Check(ReferenceEquals(healPick.Target, roleFirstParty[2]), "治疗策略改为“职能 → 血量”：即使不是最低血量，最优先职能也可被选中");
+Check(ReferenceEquals(healPick.Target, healerFirstParty[2]), "治疗策略改为“职业 → 血量”：即使不是最低血量，最优先职业也可被选中");
 healPick = SelectAlly(
     new[] { Member(0, PartyRole.Dps, 300, 1000), Member(1, PartyRole.Healer, 700, 1000), Member(2, PartyRole.Healer, 600, 1000) },
     AllyActionCategory.Heal,
     HealPolicy(p =>
     {
-        p.RoleOrder = new List<PartyRole>(roleFirstOrder);
-        p.SortOrder = new List<TargetSortKey> { TargetSortKey.RoleOrder, TargetSortKey.LowestHp };
+        p.JobOrder = new List<uint>(healerFirstJobs);
+        p.SortOrder = new List<TargetSortKey> { TargetSortKey.JobOrder, TargetSortKey.LowestHp };
     }));
-Check(healPick.Target != null && healPick.Target.PartyIndex == 2, "先按职能顺序时，同一职能内仍选血量百分比更低者");
+Check(healPick.Target != null && healPick.Target.PartyIndex == 2, "先按职业顺序时，同一职业内仍选血量百分比更低者");
 healPick = SelectAlly(
     new[] { Member(0, PartyRole.Tank, 500, 1000), Member(1, PartyRole.Healer, 500, 1000) },
     AllyActionCategory.Heal,
-    HealPolicy(p => p.RoleOrder = new List<PartyRole>(roleFirstOrder)));
-Check(healPick.Target != null && healPick.Target.PartyIndex == 1, "血量百分比相同时按策略里的自定义职能顺序（奶妈先于 T）");
+    HealPolicy(p => p.JobOrder = new List<uint>(healerFirstJobs)));
+Check(healPick.Target != null && healPick.Target.PartyIndex == 1, "血量百分比相同时按策略里的自定义职业顺序（奶妈先于 T）");
 healPick = SelectAlly(
     new[] { Member(0, PartyRole.Tank, 300, 1000), Member(1, PartyRole.Healer, 500, 1000) },
     AllyActionCategory.Heal,
-    HealPolicy(p => p.RoleOrder = new List<PartyRole>(roleFirstOrder)));
-Check(healPick.Target != null && healPick.Target.PartyIndex == 0, "最低血量优先时，血量是第一排序，自定义职能顺序只用于同血量");
+    HealPolicy(p => p.JobOrder = new List<uint>(healerFirstJobs)));
+Check(healPick.Target != null && healPick.Target.PartyIndex == 0, "最低血量优先时，血量是第一排序，自定义职业顺序只用于同血量");
 
 // ---------- 辅助 / 护盾 / 驱散等类别 ----------
 var supportParty = new[]
@@ -674,11 +657,11 @@ var supportParty = new[]
     Member(2, PartyRole.Tank, 800, 1000),
 };
 var supportPick = SelectAlly(supportParty, AllyActionCategory.ShieldMitigation, SupportPolicy());
-Check(ReferenceEquals(supportPick.Target, supportParty[2]), "辅助类默认不启用阈值：满血也可选，按职能顺序 T 优先");
-supportPick = SelectAlly(supportParty, AllyActionCategory.ShieldMitigation, SupportPolicy(p => p.RoleOrder = new List<PartyRole> { PartyRole.Healer, PartyRole.Tank, PartyRole.Dps }));
-Check(ReferenceEquals(supportPick.Target, supportParty[1]), "辅助类按策略自定义职能顺序选人");
-supportPick = SelectAlly(supportParty, AllyActionCategory.SupportBuff, SupportPolicy(p => p.SortOrder = new List<TargetSortKey> { TargetSortKey.LowestHp, TargetSortKey.RoleOrder }));
-Check(ReferenceEquals(supportPick.Target, supportParty[1]), "辅助类可选“血量 → 职能”排序");
+Check(ReferenceEquals(supportPick.Target, supportParty[2]), "辅助类默认不启用阈值：满血也可选，按职业顺序 T 优先");
+supportPick = SelectAlly(supportParty, AllyActionCategory.ShieldMitigation, SupportPolicy(p => p.JobOrder = new List<uint> { 24, 19, 22 }));
+Check(ReferenceEquals(supportPick.Target, supportParty[1]), "辅助类按策略自定义职业顺序选人");
+supportPick = SelectAlly(supportParty, AllyActionCategory.SupportBuff, SupportPolicy(p => p.SortOrder = new List<TargetSortKey> { TargetSortKey.LowestHp, TargetSortKey.JobOrder }));
+Check(ReferenceEquals(supportPick.Target, supportParty[1]), "辅助类可选“血量 → 职业”排序");
 supportPick = SelectAlly(new[] { Member(0, PartyRole.Tank, 1000, 1000), Member(1, PartyRole.Dps, 990, 1000) }, AllyActionCategory.ShieldMitigation, SupportPolicy(p => { p.UseThreshold = true; p.ThresholdPercent = 100; }));
 Check(supportPick.Target != null && supportPick.Target.PartyIndex == 1, "辅助类启用阈值后跳过满血，选择低于阈值的目标");
 supportPick = SelectAlly(new[] { Member(0, PartyRole.Tank, 1000, 1000) }, AllyActionCategory.ShieldMitigation, SupportPolicy(p => { p.UseThreshold = true; p.ThresholdPercent = 100; }));
@@ -699,13 +682,13 @@ var tankPickParty = new[]
 };
 supportPick = SelectAlly(tankPickParty, AllyActionCategory.SupportBuff, SupportPolicy(p =>
 {
-    p.RoleOrder = new List<PartyRole> { PartyRole.Dps, PartyRole.Healer, PartyRole.Tank };
+    p.JobOrder = new List<uint> { 22, 24, 19 };
     p.TankPreference = TankPreference.PreferTank;
 }));
 Check(ReferenceEquals(supportPick.Target, tankPickParty[1]), "固定给 T（优先）：即使策略把 DPS 排最前，也先选合格 T");
 supportPick = SelectAlly(tankPickParty, AllyActionCategory.SupportBuff, SupportPolicy(p =>
 {
-    p.RoleOrder = new List<PartyRole> { PartyRole.Dps, PartyRole.Healer, PartyRole.Tank };
+    p.JobOrder = new List<uint> { 22, 24, 19 };
     p.TankPreference = TankPreference.TankOnly;
 }));
 Check(ReferenceEquals(supportPick.Target, tankPickParty[1]) && supportPick.CandidateCount == 3, "固定给 T（只给 T）：只选 T，候选数仍统计通过硬性过滤的 3 人");
@@ -734,42 +717,141 @@ Check(supportPick.Target != null && supportPick.Target.PartyIndex == 1, "多个�
 supportPick = SelectAlly(tankPickParty, AllyActionCategory.SupportBuff, SupportPolicy());
 Check(ReferenceEquals(supportPick.Target, tankPickParty[1]), "不指定固定给 T 时按普通策略选人（默认为 T）");
 
-// ---------- DPS 大类顺序 ----------
-var dpsParty = new[]
-{
-    Member(0, PartyRole.Tank, 900, 1000, jobId: 19),
-    Member(1, PartyRole.Healer, 800, 1000, jobId: 24),
-    Member(2, PartyRole.Dps, 700, 1000, jobId: 22),
-    Member(3, PartyRole.Dps, 600, 1000, jobId: 23),
-    Member(4, PartyRole.Dps, 500, 1000, jobId: 25),
-};
-supportPick = SelectAlly(dpsParty, AllyActionCategory.SupportBuff, SupportPolicy(p =>
-{
-    p.SortOrder = new List<TargetSortKey> { TargetSortKey.DpsCategory, TargetSortKey.LowestHp };
-    p.DpsCategoryOrder = new List<DpsCategory> { DpsCategory.Caster, DpsCategory.RangedPhysical, DpsCategory.Melee };
-}));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 4, "DPS 类型顺序（法师 → 远敏 → 近战）：先选法师 BLM，即使 T/奶妈存在");
-supportPick = SelectAlly(dpsParty, AllyActionCategory.SupportBuff, SupportPolicy(p =>
-{
-    p.SortOrder = new List<TargetSortKey> { TargetSortKey.DpsCategory, TargetSortKey.LowestHp };
-    p.DpsCategoryOrder = new List<DpsCategory> { DpsCategory.Melee, DpsCategory.RangedPhysical, DpsCategory.Caster };
-}));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 2, "DPS 类型顺序（近战 → 远敏 → 法师）：先选近战 DRG");
-supportPick = SelectAlly(dpsParty, AllyActionCategory.SupportBuff, SupportPolicy(p =>
-{
-    p.RoleOrder = new List<PartyRole> { PartyRole.Dps, PartyRole.Healer, PartyRole.Tank };
-    p.SortOrder = new List<TargetSortKey> { TargetSortKey.RoleOrder, TargetSortKey.DpsCategory };
-    p.DpsCategoryOrder = new List<DpsCategory> { DpsCategory.RangedPhysical, DpsCategory.Caster, DpsCategory.Melee };
-}));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 3, "职能 → DPS 类型：角色优先，再在 DPS 内按远敏 → 法师 → 近战选 BRD");
-supportPick = SelectAlly(dpsParty, AllyActionCategory.SupportBuff, SupportPolicy(p =>
-{
-    p.SortOrder = new List<TargetSortKey> { TargetSortKey.RoleOrder, TargetSortKey.DpsCategory };
-}));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 0, "职能顺序在 DPS 类型之前时，默认 T 优先于任何 DPS");
+// ---------- 自己是 T / 两位 T / 技能能否对自己使用 ----------
+var selfTank = Member(0, PartyRole.Tank, 400, 1000, isSelf: true, jobId: 19);
+var otherTank = Member(1, PartyRole.Tank, 700, 1000, jobId: 21);
+var lowHpDps = Member(2, PartyRole.Dps, 300, 1000, jobId: 22);
 
-// ---------- DPS 具体职业顺序 ----------
-var dpsJobParty = new[]
+healPick = SelectAlly(
+    new[] { selfTank, otherTank, lowHpDps },
+    AllyActionCategory.Heal,
+    HealPolicy(p => p.TankPreference = TankPreference.TankOnly),
+    canTargetSelf: true);
+Check(ReferenceEquals(healPick.Target, selfTank), "自己是 T 且允许对自己使用：只给 T 时从两位 T 中按血量选中自己");
+
+var selfTankHigher = Member(0, PartyRole.Tank, 700, 1000, isSelf: true, jobId: 19);
+var otherTankLower = Member(1, PartyRole.Tank, 400, 1000, jobId: 21);
+healPick = SelectAlly(
+    new[] { selfTankHigher, otherTankLower, lowHpDps },
+    AllyActionCategory.Heal,
+    HealPolicy(p => p.TankPreference = TankPreference.TankOnly),
+    canTargetSelf: true);
+Check(ReferenceEquals(healPick.Target, otherTankLower), "自己是 T 且允许对自己使用：两位 T 中选血量更低的另一位，不会无条件偏向自己");
+
+healPick = SelectAlly(
+    new[] { selfTank, lowHpDps },
+    AllyActionCategory.Heal,
+    HealPolicy(p => p.TankPreference = TankPreference.TankOnly),
+    canTargetSelf: true);
+Check(ReferenceEquals(healPick.Target, selfTank), "自己是唯一的 T 且允许对自己使用：只给 T 时选择自己");
+
+healPick = SelectAlly(
+    new[] { selfTank, lowHpDps },
+    AllyActionCategory.Heal,
+    HealPolicy(p => p.TankPreference = TankPreference.TankOnly),
+    canTargetSelf: false);
+Check(healPick.Target == null, "自己是唯一的 T 但技能不能对自己使用：只给 T 时没有合格 T 并取消");
+
+healPick = SelectAlly(
+    new[] { selfTank, otherTank, lowHpDps },
+    AllyActionCategory.Heal,
+    HealPolicy(p => p.TankPreference = TankPreference.PreferTank),
+    canTargetSelf: false);
+Check(ReferenceEquals(healPick.Target, otherTank), "自己是 T 但技能不能对自己使用：优先给 T 时改选另一位 T，不会回退到 DPS");
+
+healPick = SelectAlly(
+    new[] { selfTank, otherTank, lowHpDps },
+    AllyActionCategory.Heal,
+    HealPolicy(),
+    canTargetSelf: true);
+Check(ReferenceEquals(healPick.Target, lowHpDps), "自己是 T 但未启用固定给 T：仍按排序依据优先选择血量更低的 DPS");
+
+supportPick = SelectAlly(
+    new[]
+    {
+        Member(0, PartyRole.Tank, 900, 1000, isSelf: true, jobId: 19, enmity: 900),
+        Member(1, PartyRole.Tank, 500, 1000, jobId: 21, enmity: 500),
+        Member(2, PartyRole.Dps, 300, 1000, jobId: 22, enmity: 1000),
+    },
+    AllyActionCategory.SupportBuff,
+    SupportPolicy(p =>
+    {
+        p.TankPreference = TankPreference.TankOnly;
+        p.SortOrder = new List<TargetSortKey> { TargetSortKey.Enmity };
+    }),
+    canTargetSelf: true);
+Check(supportPick.Target != null && supportPick.Target.IsSelf, "自己是 T 且允许对自己使用：只给 T 并按仇恨时，自己可以凭最高仇恨被选中");
+
+supportPick = SelectAlly(
+    new[] { selfTank, otherTank, lowHpDps },
+    AllyActionCategory.SupportBuff,
+    SupportPolicy(p => p.TankPreference = TankPreference.TankOnly),
+    canTargetSelf: true);
+Check(ReferenceEquals(supportPick.Target, otherTank), "自己是 T 且只给 T、按职业顺序时：其他 T 优先于自己，即使自己血量更低");
+
+healPick = SelectAlly(
+    new[] { selfTank, otherTank },
+    AllyActionCategory.Heal,
+    HealPolicy(),
+    canTargetSelf: true);
+Check(ReferenceEquals(healPick.Target, selfTank), "血量排在职业前时：自己血量更低仍按血量选择自己，其他 T 优先只作用于职业比较");
+
+var selfTankEven = Member(0, PartyRole.Tank, 500, 1000, isSelf: true, jobId: 19);
+var otherTankEven = Member(1, PartyRole.Tank, 500, 1000, jobId: 21);
+healPick = SelectAlly(
+    new[] { selfTankEven, otherTankEven },
+    AllyActionCategory.Heal,
+    HealPolicy(),
+    canTargetSelf: true);
+Check(ReferenceEquals(healPick.Target, otherTankEven), "两位 T 血量相同时比较职业顺序：其他 T 优先于自己");
+
+supportPick = SelectAlly(
+    new[] { selfTank, otherTank },
+    AllyActionCategory.SupportBuff,
+    SupportPolicy(p =>
+    {
+        p.TankPreference = TankPreference.TankOnly;
+        p.PreferOtherTank = false;
+    }),
+    canTargetSelf: true);
+Check(ReferenceEquals(supportPick.Target, selfTank), "关闭自己是 T 时优先另一位 T：职业顺序把自己排在前面时选择自己");
+
+// ---------- 删除 / 恢复不考虑的职业 ----------
+var excludedPickParty = new[]
+{
+    Member(0, PartyRole.Tank, 500, 1000, jobId: 19),
+    Member(1, PartyRole.Dps, 400, 1000, jobId: 22),
+    Member(2, PartyRole.Healer, 300, 1000, jobId: 24),
+};
+supportPick = SelectAlly(
+    excludedPickParty,
+    AllyActionCategory.SupportBuff,
+    SupportPolicy(p =>
+    {
+        p.SortOrder = new List<TargetSortKey> { TargetSortKey.LowestHp };
+        p.ExcludedJobs = new List<uint> { 24 };
+    }));
+Check(supportPick.Target != null && supportPick.Target.PartyIndex == 1, "删除职业：即使奶妈血量最低也会被跳过，选择下一个有效候选");
+
+var jobExclusionPolicy = SupportPolicy(p =>
+{
+    p.TankPreference = TankPreference.TankOnly;
+    p.SortOrder = new List<TargetSortKey> { TargetSortKey.LowestHp };
+    p.ExcludedJobs = new List<uint> { 19 };
+});
+var jobExclusionParty = new[]
+{
+    Member(0, PartyRole.Tank, 300, 1000, jobId: 19),
+    Member(1, PartyRole.Dps, 500, 1000, jobId: 22),
+};
+supportPick = SelectAlly(jobExclusionParty, AllyActionCategory.SupportBuff, jobExclusionPolicy);
+Check(supportPick.Target == null, "只给 T 且唯一 T 的职业被删除：没有目标并取消");
+jobExclusionPolicy.ExcludedJobs.Remove(19);
+supportPick = SelectAlly(jobExclusionParty, AllyActionCategory.SupportBuff, jobExclusionPolicy);
+Check(supportPick.Target != null && supportPick.Target.PartyIndex == 0, "恢复被删除的职业后：该职业重新参与候选");
+
+// ---------- 全部职业顺序 ----------
+var allJobParty = new[]
 {
     Member(0, PartyRole.Tank, 900, 1000, jobId: 19),
     Member(1, PartyRole.Healer, 800, 1000, jobId: 24),
@@ -777,42 +859,38 @@ var dpsJobParty = new[]
     Member(3, PartyRole.Dps, 600, 1000, jobId: 23), // BRD
     Member(4, PartyRole.Dps, 500, 1000, jobId: 25), // BLM
 };
-supportPick = SelectAlly(dpsJobParty, AllyActionCategory.SupportBuff, SupportPolicy(p =>
-{
-    p.SortOrder = new List<TargetSortKey> { TargetSortKey.RoleOrder, TargetSortKey.DpsJob };
-    p.RoleOrder = new List<PartyRole> { PartyRole.Dps, PartyRole.Healer, PartyRole.Tank };
-    p.DpsJobOrder = new List<uint> { 23, 25, 22 };
-}));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 3, "DPS 职业顺序：角色/DPS 优先下 BRD 排第一则选 BRD");
-supportPick = SelectAlly(dpsJobParty, AllyActionCategory.SupportBuff, SupportPolicy(p =>
-{
-    p.SortOrder = new List<TargetSortKey> { TargetSortKey.RoleOrder, TargetSortKey.DpsJob };
-    p.RoleOrder = new List<PartyRole> { PartyRole.Dps, PartyRole.Healer, PartyRole.Tank };
-    p.DpsJobOrder = new List<uint> { 25, 23, 22 };
-}));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 4, "调整 DPS 职业顺序后按新顺序选 BLM");
-supportPick = SelectAlly(dpsJobParty, AllyActionCategory.SupportBuff, SupportPolicy(p => p.SortOrder = new List<TargetSortKey> { TargetSortKey.DpsJob }));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 2, "只用 DPS 职业排序时，DPS 优先于 T/奶妈，默认顺序下近战 DRG 排最前");
-supportPick = SelectAlly(new[] { Member(0, PartyRole.Tank, 900, 1000, jobId: 19), Member(1, PartyRole.Healer, 800, 1000, jobId: 24) }, AllyActionCategory.SupportBuff, SupportPolicy(p => p.SortOrder = new List<TargetSortKey> { TargetSortKey.DpsJob }));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 0, "只用 DPS 职业排序且没有 DPS 时，T 与奶妈同级并按小队顺序选择");
 supportPick = SelectAlly(
-    new[] { Member(0, PartyRole.Dps, 500, 1000, jobId: 30), Member(1, PartyRole.Dps, 500, 1000, jobId: 22) },
+    allJobParty,
+    AllyActionCategory.SupportBuff,
+    SupportPolicy(p => p.SortOrder = new List<TargetSortKey> { TargetSortKey.JobOrder }));
+Check(supportPick.Target != null && supportPick.Target.PartyIndex == 0, "只用职业顺序时，默认顺序按 T → 奶妈 → DPS 选择");
+supportPick = SelectAlly(
+    allJobParty,
     AllyActionCategory.SupportBuff,
     SupportPolicy(p =>
     {
-        p.SortOrder = new List<TargetSortKey> { TargetSortKey.DpsJob };
-        p.DpsJobOrder = new List<uint> { 30, 22 };
+        p.SortOrder = new List<TargetSortKey> { TargetSortKey.JobOrder };
+        p.JobOrder = new List<uint> { 24, 19, 22 };
     }));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 0, "DPS 职业顺序先列 30 时选 NIN（30）");
+Check(supportPick.Target != null && supportPick.Target.PartyIndex == 1, "职业顺序自定义为奶妈优先时，奶妈排在 T 前");
 supportPick = SelectAlly(
-    new[] { Member(0, PartyRole.Dps, 500, 1000, jobId: 30), Member(1, PartyRole.Dps, 500, 1000, jobId: 22) },
+    allJobParty,
     AllyActionCategory.SupportBuff,
     SupportPolicy(p =>
     {
-        p.SortOrder = new List<TargetSortKey> { TargetSortKey.DpsJob };
-        p.DpsJobOrder = new List<uint> { 22, 30 };
+        p.SortOrder = new List<TargetSortKey> { TargetSortKey.JobOrder };
+        p.JobOrder = new List<uint> { 23, 25, 22 };
     }));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 1, "DPS 职业顺序先列 22 时选 DRG（22）");
+Check(supportPick.Target != null && supportPick.Target.PartyIndex == 3, "职业顺序把 BRD 排第一时选 BRD（T、奶妈与 DPS 共用同一列表）");
+supportPick = SelectAlly(
+    allJobParty,
+    AllyActionCategory.SupportBuff,
+    SupportPolicy(p =>
+    {
+        p.SortOrder = new List<TargetSortKey> { TargetSortKey.LowestHp, TargetSortKey.JobOrder };
+        p.JobOrder = new List<uint> { 24, 19, 22 };
+    }));
+Check(supportPick.Target != null && supportPick.Target.PartyIndex == 4, "血量排在职业顺序前时，血量最低的 BLM 优先于自定义职业顺序");
 
 // ---------- 仇恨（T 的目标的仇恨列表）----------
 var enmityParty = new[]
@@ -824,10 +902,9 @@ var enmityParty = new[]
 };
 supportPick = SelectAlly(enmityParty, AllyActionCategory.SupportBuff, SupportPolicy(p =>
 {
-    p.SortOrder = new List<TargetSortKey> { TargetSortKey.Enmity, TargetSortKey.RoleOrder };
-    p.RoleOrder = new List<PartyRole> { PartyRole.Tank, PartyRole.Healer, PartyRole.Dps };
+    p.SortOrder = new List<TargetSortKey> { TargetSortKey.Enmity, TargetSortKey.JobOrder };
 }));
-Check(ReferenceEquals(supportPick.Target, enmityParty[2]), "仇恨排序：仇恨最高的 DPS（500）优先于 T/奶妈，即使职能顺序把 T 排最前");
+Check(ReferenceEquals(supportPick.Target, enmityParty[2]), "仇恨排序：仇恨最高的 DPS（500）优先于 T/奶妈，即使职业顺序把 T 排最前");
 supportPick = SelectAlly(
     new[] { Member(0, PartyRole.Tank, 900, 1000, jobId: 19, enmity: 100), Member(1, PartyRole.Dps, 700, 1000, jobId: 22, enmity: 500), Member(2, PartyRole.Dps, 600, 1000, jobId: 23, enmity: 0) },
     AllyActionCategory.SupportBuff,
@@ -851,32 +928,6 @@ Check(supportPick.Target != null && supportPick.Target.PartyIndex == 0, "仇恨�
 supportPick = SelectAlly(
     new[]
     {
-        Member(0, PartyRole.Dps, 300, 1000, jobId: 22),
-        Member(1, PartyRole.Dps, 900, 1000, jobId: 25),
-    },
-    AllyActionCategory.SupportBuff,
-    SupportPolicy(p =>
-    {
-        p.SortOrder = new List<TargetSortKey> { TargetSortKey.LowestHp, TargetSortKey.DpsCategory };
-        p.DpsCategoryOrder = new List<DpsCategory> { DpsCategory.Caster, DpsCategory.Melee, DpsCategory.RangedPhysical };
-    }));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 0, "排序依据按列表顺序生效：血量在 DPS 类型之前时低血量近战优先");
-supportPick = SelectAlly(
-    new[]
-    {
-        Member(0, PartyRole.Dps, 300, 1000, jobId: 22),
-        Member(1, PartyRole.Dps, 900, 1000, jobId: 25),
-    },
-    AllyActionCategory.SupportBuff,
-    SupportPolicy(p =>
-    {
-        p.SortOrder = new List<TargetSortKey> { TargetSortKey.DpsCategory, TargetSortKey.LowestHp };
-        p.DpsCategoryOrder = new List<DpsCategory> { DpsCategory.Caster, DpsCategory.Melee, DpsCategory.RangedPhysical };
-    }));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 1, "排序依据按列表顺序生效：DPS 类型在血量之前时优先法师");
-supportPick = SelectAlly(
-    new[]
-    {
         Member(0, PartyRole.Dps, 500, 1000, jobId: 22, enmity: 100),
         Member(1, PartyRole.Dps, 500, 1000, jobId: 23, enmity: 900),
         Member(2, PartyRole.Tank, 500, 1000, jobId: 19, enmity: 900),
@@ -884,10 +935,9 @@ supportPick = SelectAlly(
     AllyActionCategory.SupportBuff,
     SupportPolicy(p =>
     {
-        p.SortOrder = new List<TargetSortKey> { TargetSortKey.Enmity, TargetSortKey.RoleOrder };
-        p.RoleOrder = new List<PartyRole> { PartyRole.Tank, PartyRole.Healer, PartyRole.Dps };
+        p.SortOrder = new List<TargetSortKey> { TargetSortKey.Enmity, TargetSortKey.JobOrder };
     }));
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 2, "仇恨相同时按下一项职能顺序（T 优先于 DPS）");
+Check(supportPick.Target != null && supportPick.Target.PartyIndex == 2, "仇恨相同时按下一项职业顺序（T 优先于 DPS）");
 
 // 固定搭档当前隐藏：即使配置里手写了固定搭档模式，Normalize 也会清除，不会生效。
 var hiddenPartnerPolicy = SupportPolicy(p =>
@@ -901,15 +951,6 @@ supportPick = SelectAlly(new[] { Member(0, PartyRole.Tank, 400, 1000, contentId:
 Check(supportPick.Target != null && supportPick.Target.PartyIndex == 0, "固定搭档当前隐藏：手写固定搭档模式不会生效，仍按普通策略选 T");
 
 Check(SelectAlly(null!, AllyActionCategory.Heal, HealPolicy()).Target == null, "成员列表为 null 时返回空结果");
-var badOrderPolicy = HealPolicy(p => { p.RoleOrder = new List<PartyRole> { PartyRole.Dps, PartyRole.Dps }; p.SortOrder = new List<TargetSortKey> { TargetSortKey.RoleOrder, TargetSortKey.LowestHp }; });
-healPick = SelectAlly(new[] { Member(0, PartyRole.Tank, 500, 1000), Member(1, PartyRole.Healer, 500, 1000) }, AllyActionCategory.Heal, badOrderPolicy);
-Check(healPick.Target != null && healPick.Target.PartyIndex == 0, "策略里的职能顺序非法时回退到该类别默认顺序（治疗默认 T 优先）");
-var badRaiseOrder = RaisePolicy(p => p.RoleOrder = new List<PartyRole> { PartyRole.Tank });
-pick = SelectAlly(new[] { deadHealer, deadTank }, AllyActionCategory.Raise, badRaiseOrder);
-Check(ReferenceEquals(pick.Target, deadHealer), "复活策略职能顺序非法时回退到默认复活顺序（奶妈优先）");
-var badSupportOrder = SupportPolicy(p => p.RoleOrder = new List<PartyRole>());
-supportPick = SelectAlly(new[] { Member(0, PartyRole.Dps, 500, 1000), Member(1, PartyRole.Healer, 500, 1000), Member(2, PartyRole.Tank, 500, 1000) }, AllyActionCategory.Dispel, badSupportOrder);
-Check(supportPick.Target != null && supportPick.Target.PartyIndex == 2, "辅助策略职能顺序非法时回退到默认辅助顺序（T 优先）");
 
 healPick = SelectAlly(new[] { Member(0, PartyRole.Dps, 1, 100) }, AllyActionCategory.Heal, HealPolicy(p => p.ThresholdPercent = 1));
 Check(healPick.Target == null, "阈值 1%：1% 不治疗（严格低于）");
@@ -958,7 +999,11 @@ var fresh = new Configuration();
 fresh.Normalize();
 Check(fresh.Version == 1, "Configuration 保持 Dalamud 要求的 Version = 1");
 Check(fresh.GroupEnabled.Count == 0 && fresh.GroupPolicies.Count == 0, "默认配置没有冗余的技能组覆盖值或自定义策略");
-Check(fresh.Enabled && !fresh.OnlyInCombat && fresh.RangeCheck && fresh.UseSwiftcastForRaise && fresh.RaiseWithoutParty, "默认全局开关正确");
+Check(
+    fresh.Enabled && !fresh.OnlyInCombat && fresh.RangeCheck && fresh.UseSwiftcastForRaise && fresh.RaiseWithoutParty
+    && !fresh.UseFrostedGlass && fresh.UiFontPercent == Configuration.DefaultUiFontPercent
+    && fresh.UiDefaultsVersion == 1,
+    $"默认全局开关正确，磨砂默认关闭、字号默认 {Configuration.DefaultUiFontPercent}%");
 Check(fresh.IsGroupEnabled(g120Group) && fresh.IsGroupEnabled(g125Group), "默认启用旧版治疗/复活技能组");
 Check(!fresh.IsGroupEnabled(g131Group), "新技能组（愈疗）默认关闭");
 Check(fresh.CountEnabledGroups(24) == 6 && fresh.CountEnabledGroups(6) == 6, "白魔法师与幻术师都按合并后的 12 组统计，默认启用 6 组");
@@ -992,11 +1037,11 @@ Check(fresh.CountEnabledGroups(24) == 6 && fresh.GroupEnabled.Count == 0, "Resto
 
 // 每技能专属策略
 Check(fresh.GetGroupPolicy(g120Group) is { } g120DefaultPolicy
-    && g120DefaultPolicy.SortOrder.SequenceEqual(new[] { TargetSortKey.LowestHp, TargetSortKey.RoleOrder })
+    && g120DefaultPolicy.SortOrder.SequenceEqual(new[] { TargetSortKey.LowestHp, TargetSortKey.JobOrder })
     && g120DefaultPolicy.UseThreshold
-    && g120DefaultPolicy.ThresholdPercent == 100, "未保存专属策略的治疗组使用默认“血量 → 职能”策略");
-Check(fresh.GetGroupPolicy(g125Group).SortOrder.SequenceEqual(new[] { TargetSortKey.RoleOrder, TargetSortKey.LowestHp }), "复活组默认使用“职能 → 血量”策略");
-Check(fresh.GetGroupPolicy(g3612Group).SortOrder.SequenceEqual(new[] { TargetSortKey.RoleOrder, TargetSortKey.LowestHp }), "星位合图默认使用辅助类“职能 → 血量”策略");
+    && g120DefaultPolicy.ThresholdPercent == 100, "未保存专属策略的治疗组使用默认“血量 → 职业”策略");
+Check(fresh.GetGroupPolicy(g125Group).SortOrder.SequenceEqual(new[] { TargetSortKey.JobOrder, TargetSortKey.LowestHp }), "复活组默认使用“职业 → 血量”策略");
+Check(fresh.GetGroupPolicy(g3612Group).SortOrder.SequenceEqual(new[] { TargetSortKey.JobOrder, TargetSortKey.LowestHp }), "星位合图默认使用辅助类“职业 → 血量”策略");
 var firstDefaultRead = fresh.GetGroupPolicy(g120Group);
 firstDefaultRead.ThresholdPercent = 10;
 Check(fresh.GetGroupPolicy(g120Group).ThresholdPercent == 100, "读取默认策略返回新对象，修改它不会影响配置");
@@ -1022,7 +1067,12 @@ fresh.RestoreJobDefaults(24);
 Check(!fresh.HasCustomGroupPolicy(g120Group) && fresh.GetGroupPolicy(g120Group).ThresholdPercent == 100, "RestoreJobDefaults 清空该职业技能组的专属策略");
 fresh.SetGroupPolicy(g120Group, customHeal);
 fresh.ResetToDefaults();
-Check(fresh.GroupPolicies.Count == 0 && fresh.GroupEnabled.Count == 0 && fresh.Enabled && !fresh.OnlyInCombat && fresh.RangeCheck && fresh.UseSwiftcastForRaise && fresh.RaiseWithoutParty, "ResetToDefaults 清空专属策略与覆盖值并恢复全局默认");
+Check(
+    fresh.GroupPolicies.Count == 0 && fresh.GroupEnabled.Count == 0 && fresh.Enabled && !fresh.OnlyInCombat
+    && fresh.RangeCheck && fresh.UseSwiftcastForRaise && fresh.RaiseWithoutParty
+    && !fresh.UseFrostedGlass && fresh.UiFontPercent == Configuration.DefaultUiFontPercent
+    && fresh.UiDefaultsVersion == 1,
+    "ResetToDefaults 清空专属策略与覆盖值并恢复全局/界面默认");
 
 // Normalize 清理无效覆盖值与非法字段
 var cleanup = new Configuration();
@@ -1034,10 +1084,8 @@ cleanup.Normalize();
 Check(cleanup.GroupEnabled.Count == 2 && cleanup.GroupEnabled["g120"] == false && cleanup.GroupEnabled["g131"] == true && !cleanup.GroupEnabled.ContainsKey("g125") && !cleanup.GroupEnabled.ContainsKey("no-such-group"), "Normalize 丢弃未知/冗余的技能组开关覆盖");
 
 var dirtyPolicy = TargetPolicyDefaults.CreateDefault(AllyActionCategory.Heal);
-dirtyPolicy.SortOrder = new List<TargetSortKey> { (TargetSortKey)99, TargetSortKey.DpsJob, TargetSortKey.DpsJob };
-dirtyPolicy.RoleOrder = new List<PartyRole> { PartyRole.Dps, PartyRole.Dps };
-dirtyPolicy.DpsCategoryOrder = null!;
-dirtyPolicy.DpsJobOrder = null!;
+dirtyPolicy.SortOrder = new List<TargetSortKey> { (TargetSortKey)99, TargetSortKey.JobOrder, TargetSortKey.JobOrder };
+dirtyPolicy.JobOrder = null!;
 dirtyPolicy.ThresholdPercent = 999;
 dirtyPolicy.TankPreference = TankPreference.TankOnly;
 dirtyPolicy.FixedPartnerMode = FixedPartnerMode.PreferPartner;
@@ -1051,20 +1099,18 @@ dirtyConfig.Normalize();
 Check(dirtyConfig.GroupPolicies.Count == 1 && dirtyConfig.GroupPolicies.ContainsKey("g120"), "Normalize 丢弃无效技能组与 null 的策略，并保留有效策略");
 var cleanedPolicy = dirtyConfig.GetGroupPolicy(g120Group);
 Check(
-    cleanedPolicy.SortOrder.SequenceEqual(new[] { TargetSortKey.DpsJob })
-    && cleanedPolicy.RoleOrder.SequenceEqual(PriorityRules.DefaultHealOrder)
-    && cleanedPolicy.DpsCategoryOrder.SequenceEqual(JobRules.DefaultDpsCategoryOrder)
-    && cleanedPolicy.DpsJobOrder.Count == 14
+    cleanedPolicy.SortOrder.SequenceEqual(new[] { TargetSortKey.JobOrder })
+    && cleanedPolicy.JobOrder.SequenceEqual(JobRules.GetDefaultJobOrder(AllyActionCategory.Heal))
     && cleanedPolicy.ThresholdPercent == 100
     && cleanedPolicy.TankPreference == TankPreference.TankOnly
     && cleanedPolicy.FixedPartnerMode == FixedPartnerMode.None
     && cleanedPolicy.FixedPartnerContentId == 0
     && cleanedPolicy.FixedPartnerName == string.Empty,
-    "Normalize 修正策略的排序依据/职能/DPS 顺序/阈值，保留合法选项并清理隐藏的固定搭档数据");
+    "Normalize 修正策略的排序依据/职业顺序/阈值，保留合法选项并清理隐藏的固定搭档数据");
 cleanup = new Configuration { GroupPolicies = null!, GroupEnabled = null! };
 cleanup.Normalize();
 Check(cleanup.GroupPolicies.Count == 0 && cleanup.GroupEnabled.Count == 0, "Normalize 把 null 的配置字典恢复为空字典");
-Check(new Configuration().GetGroupPolicy(g120Group).SortOrder.SequenceEqual(new[] { TargetSortKey.LowestHp, TargetSortKey.RoleOrder }), "尚未 Normalize 的新配置也能取得可用默认策略");
+Check(new Configuration().GetGroupPolicy(g120Group).SortOrder.SequenceEqual(new[] { TargetSortKey.LowestHp, TargetSortKey.JobOrder }), "尚未 Normalize 的新配置也能取得可用默认策略");
 
 Console.WriteLine($"\n{checks} checks, {failures} failures");
 return failures == 0 ? 0 : 1;

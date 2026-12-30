@@ -18,19 +18,6 @@ public enum PartyRole
     Dps,
 }
 
-/// <summary>输出职业（DPS）的内部大类：近战、远敏、法师。</summary>
-public enum DpsCategory
-{
-    /// <summary>近战物理输出。</summary>
-    Melee = 0,
-
-    /// <summary>远程物理输出（远敏）。</summary>
-    RangedPhysical = 1,
-
-    /// <summary>魔法输出（法师）。</summary>
-    Caster = 2,
-}
-
 /// <summary>
 /// 某一瞬间从小队数据中读取出来的一名成员快照（包括真实玩家队友和剧情 NPC 队友）。
 /// <para>
@@ -118,9 +105,6 @@ public sealed class UiState
 {
     /// <summary>没有角色或还没有数据时的空白状态。</summary>
     public static readonly UiState Empty = new();
-
-    /// <summary>最近一次更新时小队成员的快照。</summary>
-    public IReadOnlyList<PartyMemberSnapshot> Members { get; init; } = Array.Empty<PartyMemberSnapshot>();
 
     /// <summary>本地玩家当前职业 ID；未登录或尚未加载时为 0。</summary>
     public uint JobId { get; init; }

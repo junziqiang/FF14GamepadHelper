@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 
 using Dalamud.Game.Command;
@@ -8,6 +9,8 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using FF14GamepadHelper.Core;
 using FF14GamepadHelper.Windows;
+using Glasswork;
+using Glasswork.Dalamud;
 
 namespace FF14GamepadHelper;
 
@@ -95,6 +98,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly GamepadHelperController controller;
     private readonly MainWindow mainWindow;
     private readonly ConfigWindow configWindow;
+    private readonly PreferencesWindow preferencesWindow;
+    private readonly GlassworkHost glassHost;
 
     /// <summary>
     /// 构造函数：创建配置、控制器、窗口并注册命令与 UI 事件。
@@ -120,21 +125,39 @@ public sealed class Plugin : IDalamudPlugin
             Log,
             GameInteropProvider);
 
-        this.configWindow = new ConfigWindow(this.configuration, this.controller);
-        this.mainWindow = new MainWindow(this.controller, this.configuration, () => this.configWindow.Toggle());
+        // Glasswork：统一提供玻璃材质、圆角、字体和界面缩放。外观与可调的磨砂/字号
+        // 由 GlassAppearance 统一创建；不再跟随游戏主题，避免主题切换时颜色/透明度跳变。
+        // 提高 GPU 预算可减少质量阶梯降级带来的黑色闪烁。
+        this.glassHost = new GlassworkHost(PluginInterface, Log);
+        TryRegisterBoldFont(this.glassHost);
+        this.glassHost.Look = GlassAppearance.Create(this.configuration);
+        this.glassHost.FollowGameTheme = false;
+        this.glassHost.FollowDalamudStyle = false;
+        this.glassHost.Glass.BudgetMilliseconds = 2.0;
+
+        this.configWindow = new ConfigWindow(this.configuration, this.controller, this.glassHost);
+        this.preferencesWindow = new PreferencesWindow(this.configuration, this.glassHost);
+        this.mainWindow = new MainWindow(
+            this.controller,
+            this.configuration,
+            this.glassHost,
+            () => this.configWindow.Open(),
+            () => this.preferencesWindow.Open());
         this.windowSystem.AddWindow(this.mainWindow);
         this.windowSystem.AddWindow(this.configWindow);
+        this.windowSystem.AddWindow(this.preferencesWindow);
+        this.windowSystem.AddWindow(this.configWindow.PolicyDialog);
 
         // 3. 命令：所有子命令都不区分大小写（OnCommand 里统一转小写）。
         CommandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
-            HelpMessage = "打开/关闭 FF14手柄助手 窗口。子命令：on（开启总开关）、off（关闭总开关）、toggle（切换总开关）、config（设置窗口）、status（查看当前状态）、help（帮助）",
+            HelpMessage = "打开/关闭 FF14手柄助手 窗口。子命令：on（开启总开关）、off（关闭总开关）、toggle（切换总开关）、config（插件设置）、skills（技能与策略）、status（查看当前状态）、help（帮助）",
             ShowInHelp = true,
         });
 
         // 4. UI 事件：窗口绘制、打开主界面/设置界面。
         //    如果不在 Dispose 里 -=，允许重新加载插件时会重复绘制/重复响应。
-        PluginInterface.UiBuilder.Draw += this.windowSystem.Draw;
+        PluginInterface.UiBuilder.Draw += this.DrawUi;
         PluginInterface.UiBuilder.OpenConfigUi += this.ToggleConfigUi;
         PluginInterface.UiBuilder.OpenMainUi += this.ToggleMainUi;
 
@@ -194,6 +217,11 @@ public sealed class Plugin : IDalamudPlugin
 
             case "config":
             case "settings":
+                this.preferencesWindow.Toggle();
+                break;
+
+            case "skills":
+            case "skill":
                 this.configWindow.Toggle();
                 break;
 
@@ -245,7 +273,7 @@ public sealed class Plugin : IDalamudPlugin
     private void PrintHelp()
     {
         ChatGui.Print(
-            "[FF14手柄助手] /gph（主窗口） | on（开启） | off（关闭） | toggle（切换） | config（设置） | status（状态）",
+            "[FF14手柄助手] /gph（主窗口） | on（开启） | off（关闭） | toggle（切换） | config（插件设置） | skills（技能与策略） | status（状态）",
             PluginName);
     }
 
@@ -255,10 +283,10 @@ public sealed class Plugin : IDalamudPlugin
         this.mainWindow.Toggle();
     }
 
-    /// <summary>打开/关闭设置窗口。由命令或 Dalamud 的“打开配置”入口调用。</summary>
+    /// <summary>打开/关闭插件设置窗口。由命令或 Dalamud 的“打开配置”入口调用。</summary>
     public void ToggleConfigUi()
     {
-        this.configWindow.Toggle();
+        this.preferencesWindow.Toggle();
     }
 
     /// <summary>
@@ -270,7 +298,7 @@ public sealed class Plugin : IDalamudPlugin
     public void Dispose()
     {
         // 1. 先断开 UI 事件，避免窗口/控制器释放后仍被绘制。
-        PluginInterface.UiBuilder.Draw -= this.windowSystem.Draw;
+        PluginInterface.UiBuilder.Draw -= this.DrawUi;
         PluginInterface.UiBuilder.OpenConfigUi -= this.ToggleConfigUi;
         PluginInterface.UiBuilder.OpenMainUi -= this.ToggleMainUi;
 
@@ -284,7 +312,83 @@ public sealed class Plugin : IDalamudPlugin
         this.windowSystem.RemoveAllWindows();
         this.mainWindow.Dispose();
         this.configWindow.Dispose();
+        this.preferencesWindow.Dispose();
+        this.glassHost.Dispose();
 
         Log.Information("[FF14手柄助手] 插件已卸载。");
     }
+
+    /// <summary>
+    /// 为 Semibold 字重注册一个系统粗体字体。Glasswork 默认没有字重不同的字体文件，
+    /// 只改 FontWeight 不会让文字真正变粗；注册后标题、按钮和策略编辑器框内文字才能加粗。
+    /// 找不到合适的字体时保持原样，不影响插件运行。
+    /// </summary>
+    private static void TryRegisterBoldFont(GlassworkHost host)
+    {
+        var fontsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+        if (string.IsNullOrEmpty(fontsDirectory))
+        {
+            return;
+        }
+
+        var candidates = new[]
+        {
+            "msyhbd.ttc",  // Microsoft YaHei Bold（中文）
+            "msjhbd.ttc",  // Microsoft JhengHei Bold（繁体中文）
+            "meiryob.ttc", // Meiryo Bold（日文）
+            "malgunbd.ttf", // Malgun Gothic Bold（韩文）
+            "simhei.ttf",  // SimHei（中文单字重回退）
+            "segoeuib.ttf", // Segoe UI Bold（仅拉丁字母回退）
+        };
+
+        // 常见界面字符：拉丁、标点、箭头、CJK 标点、假名、汉字、全角字符。
+        // 没包含的字符由 mergeIntoDefault 交给游戏字体补齐。
+        var glyphRanges = new ushort[]
+        {
+            0x0020, 0x007E,
+            0x00A0, 0x00FF,
+            0x2000, 0x206F,
+            0x2190, 0x21FF,
+            0x3000, 0x303F,
+            0x3040, 0x30FF,
+            0x4E00, 0x9FFF,
+            0xFF00, 0xFFEF,
+        };
+
+        foreach (var candidate in candidates)
+        {
+            var path = Path.Combine(fontsDirectory, candidate);
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            try
+            {
+                host.Fonts.AddFontFile(FontWeight.Semibold, path, glyphRanges, true);
+                return;
+            }
+            catch (Exception ex)
+            {
+                Log.Warning($"[FF14手柄助手] 粗体字体 {candidate} 注册失败：{ex.Message}");
+            }
+        }
+
+        Log.Warning("[FF14手柄助手] 未找到可用的系统粗体字体；界面字重仍使用游戏字体。");
+    }
+
+    /// <summary>Glasswork 要求在每帧所有窗口绘制之前开始一帧，并在最后结束。</summary>
+    private void DrawUi()
+    {
+        this.glassHost.BeginFrame();
+        try
+        {
+            this.windowSystem.Draw();
+        }
+        finally
+        {
+            this.glassHost.EndFrame();
+        }
+    }
+
 }

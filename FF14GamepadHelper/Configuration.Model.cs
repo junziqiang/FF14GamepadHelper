@@ -48,6 +48,25 @@ public sealed partial class Configuration
     public bool RaiseWithoutParty { get; set; } = true;
 
     /// <summary>
+    /// 是否在玻璃背景上启用磨砂（背景模糊）效果。默认关闭，保持背景清晰；
+    /// 可在“插件设置”页面切换。
+    /// </summary>
+    public bool UseFrostedGlass { get; set; } = false;
+
+    /// <summary>界面整体字号百分比（100–150），默认 140。</summary>
+    public int UiFontPercent { get; set; } = DefaultUiFontPercent;
+
+    /// <summary>
+    /// 界面默认值的迁移版本：0 表示旧默认（120%），1 表示当前默认（140%）。
+    /// 仅在 Normalize 中做一次迁移；之后用户手动选择的值不会被覆盖。
+    /// </summary>
+    public int UiDefaultsVersion { get; set; }
+
+    public const int MinUiFontPercent = 100;
+    public const int MaxUiFontPercent = 150;
+    public const int DefaultUiFontPercent = 140;
+
+    /// <summary>
     /// 技能组的启用覆盖值，键是技能组 ID（如 g125）。没有列出的技能组使用其默认值
     /// （旧版 23 个默认启用，其余新技能默认关闭）。
     /// </summary>
@@ -193,6 +212,13 @@ public sealed partial class Configuration
     /// </summary>
     public void Normalize()
     {
+        if (this.UiDefaultsVersion < 1)
+        {
+            this.UiFontPercent = DefaultUiFontPercent;
+            this.UiDefaultsVersion = 1;
+        }
+
+        this.UiFontPercent = Math.Clamp(this.UiFontPercent, MinUiFontPercent, MaxUiFontPercent);
         this.GroupEnabled ??= new Dictionary<string, bool>();
         this.GroupPolicies ??= new Dictionary<string, TargetPolicy>();
 
@@ -244,6 +270,9 @@ public sealed partial class Configuration
         this.RangeCheck = true;
         this.UseSwiftcastForRaise = true;
         this.RaiseWithoutParty = true;
+        this.UseFrostedGlass = false;
+        this.UiFontPercent = DefaultUiFontPercent;
+        this.UiDefaultsVersion = 1;
         this.GroupEnabled = new Dictionary<string, bool>();
         this.GroupPolicies = new Dictionary<string, TargetPolicy>();
     }

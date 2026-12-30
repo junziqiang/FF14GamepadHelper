@@ -23,14 +23,10 @@ public enum TargetSortKey
     /// <summary>血量百分比从低到高。</summary>
     LowestHp = 0,
 
-    /// <summary>职能顺序：T / 奶妈 / DPS 的排列。</summary>
-    RoleOrder = 1,
+    // 1、2 曾用于已移除的“职能顺序”和“DPS 大类顺序”，当前不重用这些编号。
 
-    /// <summary>DPS 大类顺序：近战 / 远敏 / 法师。T 与奶妈排在此依据最后。</summary>
-    DpsCategory = 2,
-
-    /// <summary>DPS 具体职业顺序。T、奶妈及不在名单中的职业排在此依据最后。</summary>
-    DpsJob = 3,
+    /// <summary>全部 22 个进阶战斗职业的顺序；不在名单中的职业排在此依据最后。</summary>
+    JobOrder = 3,
 
     /// <summary>仇恨从高到低（取 T 的目标的仇恨列表，见文档说明）。</summary>
     Enmity = 4,
@@ -58,14 +54,8 @@ public sealed class TargetPolicy
     /// <summary>排序依据，按顺序依次比较；第一项不同就直接决定，全部相同再按小队顺序。</summary>
     public List<TargetSortKey> SortOrder { get; set; } = new();
 
-    /// <summary>职能顺序：从最优先到最不优先，必须恰好包含 T / 奶妈 / DPS 各一次。</summary>
-    public List<PartyRole> RoleOrder { get; set; } = new(PriorityRules.DefaultSupportOrder);
-
-    /// <summary>DPS 大类顺序：近战 / 远敏 / 法师。</summary>
-    public List<DpsCategory> DpsCategoryOrder { get; set; } = new(JobRules.DefaultDpsCategoryOrder);
-
-    /// <summary>DPS 具体职业顺序；包含全部进阶 DPS 职业（基础职业已并入），前面的优先。</summary>
-    public List<uint> DpsJobOrder { get; set; } = new(JobRules.DefaultDpsJobOrder);
+    /// <summary>全部职业顺序；包含 22 个进阶战斗职业（基础职业已并入），前面的优先。</summary>
+    public List<uint> JobOrder { get; set; } = new();
 
     /// <summary>是否只接管血量百分比严格低于 <see cref="ThresholdPercent"/> 的目标。</summary>
     public bool UseThreshold { get; set; }
@@ -75,6 +65,12 @@ public sealed class TargetPolicy
 
     /// <summary>固定给 T 的偏好。</summary>
     public TankPreference TankPreference { get; set; } = TankPreference.None;
+
+    /// <summary>自己是 T 时，按职业顺序是否优先另一位 T。</summary>
+    public bool PreferOtherTank { get; set; } = true;
+
+    /// <summary>本技能不考虑的职业 ID；删除后仍保留在 JobOrder 中的原位置，便于恢复。</summary>
+    public List<uint> ExcludedJobs { get; set; } = new();
 
     /// <summary>固定搭档模式（当前隐藏，保留字段与逻辑）。</summary>
     public FixedPartnerMode FixedPartnerMode { get; set; } = FixedPartnerMode.None;
@@ -91,12 +87,12 @@ public sealed class TargetPolicy
         return new TargetPolicy
         {
             SortOrder = this.SortOrder != null ? new List<TargetSortKey>(this.SortOrder) : new List<TargetSortKey>(),
-            RoleOrder = this.RoleOrder != null ? new List<PartyRole>(this.RoleOrder) : new List<PartyRole>(),
-            DpsCategoryOrder = this.DpsCategoryOrder != null ? new List<DpsCategory>(this.DpsCategoryOrder) : new List<DpsCategory>(),
-            DpsJobOrder = this.DpsJobOrder != null ? new List<uint>(this.DpsJobOrder) : new List<uint>(),
+            JobOrder = this.JobOrder != null ? new List<uint>(this.JobOrder) : new List<uint>(),
             UseThreshold = this.UseThreshold,
             ThresholdPercent = this.ThresholdPercent,
             TankPreference = this.TankPreference,
+            PreferOtherTank = this.PreferOtherTank,
+            ExcludedJobs = this.ExcludedJobs != null ? new List<uint>(this.ExcludedJobs) : new List<uint>(),
             FixedPartnerMode = this.FixedPartnerMode,
             FixedPartnerContentId = this.FixedPartnerContentId,
             FixedPartnerName = this.FixedPartnerName,
@@ -126,9 +122,7 @@ public static class TargetPolicyDefaults
     public static readonly TargetSortKey[] AllSortKeys =
     {
         TargetSortKey.LowestHp,
-        TargetSortKey.RoleOrder,
-        TargetSortKey.DpsCategory,
-        TargetSortKey.DpsJob,
+        TargetSortKey.JobOrder,
         TargetSortKey.Enmity,
     };
 
@@ -142,33 +136,26 @@ public static class TargetPolicyDefaults
 
     /// <summary>创建一个技能组默认策略。</summary>
     /// <remarks>
-    /// 复活：职能顺序 → 血量；治疗：血量 → 职能顺序，并启用 100% 阈值；
-    /// 其他：职能顺序 → 血量。DPS 类型、DPS 职业与仇恨默认不参与排序，需要用户自行添加。
+    /// 复活：职业顺序 → 血量；治疗：血量 → 职业顺序，并启用 100% 阈值；
+    /// 其他：职业顺序 → 血量。仇恨默认不参与排序，需要用户自行添加。
     /// </remarks>
     public static TargetPolicy CreateDefault(AllyActionCategory category)
     {
-        var roleOrder = category switch
-        {
-            AllyActionCategory.Raise => PriorityRules.DefaultRaiseOrder,
-            AllyActionCategory.Heal => PriorityRules.DefaultHealOrder,
-            _ => PriorityRules.DefaultSupportOrder,
-        };
-
         var sortOrder = category switch
         {
-            AllyActionCategory.Heal => new List<TargetSortKey> { TargetSortKey.LowestHp, TargetSortKey.RoleOrder },
-            _ => new List<TargetSortKey> { TargetSortKey.RoleOrder, TargetSortKey.LowestHp },
+            AllyActionCategory.Heal => new List<TargetSortKey> { TargetSortKey.LowestHp, TargetSortKey.JobOrder },
+            _ => new List<TargetSortKey> { TargetSortKey.JobOrder, TargetSortKey.LowestHp },
         };
 
         return new TargetPolicy
         {
             SortOrder = sortOrder,
-            RoleOrder = new List<PartyRole>(roleOrder),
-            DpsCategoryOrder = new List<DpsCategory>(JobRules.DefaultDpsCategoryOrder),
-            DpsJobOrder = new List<uint>(JobRules.DefaultDpsJobOrder),
+            JobOrder = new List<uint>(JobRules.GetDefaultJobOrder(category)),
             UseThreshold = category == AllyActionCategory.Heal,
             ThresholdPercent = 100,
             TankPreference = TankPreference.None,
+            PreferOtherTank = true,
+            ExcludedJobs = new List<uint>(),
         };
     }
 
@@ -196,9 +183,8 @@ public static class TargetPolicyDefaults
         }
 
         policy.SortOrder = order;
-        policy.RoleOrder = PriorityRules.NormalizeOrder(policy.RoleOrder, defaults.RoleOrder);
-        policy.DpsCategoryOrder = JobRules.NormalizeDpsCategoryOrder(policy.DpsCategoryOrder);
-        policy.DpsJobOrder = JobRules.NormalizeDpsJobOrder(policy.DpsJobOrder);
+        policy.JobOrder = JobRules.NormalizeJobOrder(policy.JobOrder, defaults.JobOrder);
+        policy.ExcludedJobs = JobRules.NormalizeExcludedJobs(policy.ExcludedJobs);
         policy.ThresholdPercent = Math.Clamp(policy.ThresholdPercent, 1, 100);
 
         if (!Enum.IsDefined(typeof(TankPreference), policy.TankPreference))
@@ -243,12 +229,12 @@ public static class TargetPolicyDefaults
         }
 
         return left.SortOrder.SequenceEqual(right.SortOrder)
-            && left.RoleOrder.SequenceEqual(right.RoleOrder)
-            && left.DpsCategoryOrder.SequenceEqual(right.DpsCategoryOrder)
-            && left.DpsJobOrder.SequenceEqual(right.DpsJobOrder)
+            && left.JobOrder.SequenceEqual(right.JobOrder)
             && left.UseThreshold == right.UseThreshold
             && left.ThresholdPercent == right.ThresholdPercent
             && left.TankPreference == right.TankPreference
+            && left.PreferOtherTank == right.PreferOtherTank
+            && left.ExcludedJobs.SequenceEqual(right.ExcludedJobs)
             && left.FixedPartnerMode == right.FixedPartnerMode
             && left.FixedPartnerContentId == right.FixedPartnerContentId
             && left.FixedPartnerName == right.FixedPartnerName;
@@ -260,9 +246,7 @@ public static class TargetPolicyDefaults
         return key switch
         {
             TargetSortKey.LowestHp => "血量从低到高",
-            TargetSortKey.RoleOrder => "职能顺序",
-            TargetSortKey.DpsCategory => "DPS 类型（近战 / 远敏 / 法师）",
-            TargetSortKey.DpsJob => "DPS 职业顺序",
+            TargetSortKey.JobOrder => "职业顺序",
             TargetSortKey.Enmity => "仇恨从高到低（T 的仇恨）",
             _ => key.ToString(),
         };
@@ -274,9 +258,7 @@ public static class TargetPolicyDefaults
         return key switch
         {
             TargetSortKey.LowestHp => "血量",
-            TargetSortKey.RoleOrder => "职能",
-            TargetSortKey.DpsCategory => "DPS类型",
-            TargetSortKey.DpsJob => "DPS职业",
+            TargetSortKey.JobOrder => "职业",
             TargetSortKey.Enmity => "仇恨",
             _ => "?",
         };
@@ -293,7 +275,7 @@ public static class TargetPolicyDefaults
         };
     }
 
-    /// <summary>生成一行策略摘要，例如“只给 T · 职能 → 血量”。</summary>
+    /// <summary>生成一行策略摘要，例如“只给 T · 职业 → 血量”。</summary>
     public static string Describe(TargetPolicy policy)
     {
         var sort = policy.SortOrder == null || policy.SortOrder.Count == 0

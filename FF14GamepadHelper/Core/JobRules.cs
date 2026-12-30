@@ -66,46 +66,20 @@ public static class JobRules
     /// </summary>
     private static readonly HashSet<uint> RaiseCapableJobIds = new() { 24, 27, 28, 33, 35, 40 };
 
-    /// <summary>
-    /// DPS 职业大类映射（全部为进阶职业，含青魔法师；基础职业会先归一化）。
-    /// 当前客户端可用的 DPS 职业：近战 / 远敏 / 法师。
-    /// </summary>
-    private static readonly Dictionary<uint, DpsCategory> DpsJobCategories = new()
+    /// <summary>默认职业顺序中的防护职业部分。</summary>
+    private static readonly uint[] TankJobOrder =
     {
-        // 近战：武僧、龙骑士、忍者、武士、钐镰客、蝰蛇剑士
-        [20] = DpsCategory.Melee,
-        [22] = DpsCategory.Melee,
-        [30] = DpsCategory.Melee,
-        [34] = DpsCategory.Melee,
-        [39] = DpsCategory.Melee,
-        [41] = DpsCategory.Melee,
-        // 远敏：吟游诗人、机工士、舞者
-        [23] = DpsCategory.RangedPhysical,
-        [31] = DpsCategory.RangedPhysical,
-        [38] = DpsCategory.RangedPhysical,
-        // 法师：黑魔法师、召唤师、赤魔法师、青魔法师、绘灵法师
-        [25] = DpsCategory.Caster,
-        [27] = DpsCategory.Caster,
-        [35] = DpsCategory.Caster,
-        [36] = DpsCategory.Caster,
-        [42] = DpsCategory.Caster,
+        19, 21, 32, 37,
     };
 
-    private static readonly DpsCategory[] DefaultDpsCategoryOrderArray =
+    /// <summary>默认职业顺序中的治疗职业部分。</summary>
+    private static readonly uint[] HealerJobOrder =
     {
-        DpsCategory.Melee,
-        DpsCategory.RangedPhysical,
-        DpsCategory.Caster,
+        24, 28, 33, 40,
     };
 
-    /// <summary>默认的 DPS 大类顺序：近战 → 远敏 → 法师。</summary>
-    public static IReadOnlyList<DpsCategory> DefaultDpsCategoryOrder => DefaultDpsCategoryOrderArray;
-
-    /// <summary>
-    /// 默认的 DPS 职业顺序：按“近战 → 远敏 → 法师”分组，只列进阶职业（基础职业已并入）。
-    /// 顺序可在每个技能的策略里自行调整。
-    /// </summary>
-    private static readonly uint[] DefaultDpsJobOrderArray =
+    /// <summary>默认职业顺序中的进攻职业部分：按“近战 → 远敏 → 法师”分组。</summary>
+    private static readonly uint[] DpsJobGroupOrder =
     {
         // 近战
         22, 20, 30, 34, 39, 41,
@@ -115,87 +89,94 @@ public static class JobRules
         25, 27, 35, 42, 36,
     };
 
-    /// <summary>默认的 DPS 职业顺序（只读，不要修改返回的集合）。</summary>
-    public static IReadOnlyList<uint> DefaultDpsJobOrder => DefaultDpsJobOrderArray;
+    private static readonly uint[] DefaultSupportJobOrderArray =
+        TankJobOrder.Concat(HealerJobOrder).Concat(DpsJobGroupOrder).ToArray();
 
-    /// <summary>判断职业是否属于 DPS，并返回其大类（近战 / 远敏 / 法师）。</summary>
-    public static bool TryGetDpsCategory(uint jobId, out DpsCategory category)
-    {
-        return DpsJobCategories.TryGetValue(ActionCatalog.NormalizeJobId(jobId), out category);
-    }
+    private static readonly uint[] DefaultRaiseJobOrderArray =
+        HealerJobOrder.Concat(TankJobOrder).Concat(DpsJobGroupOrder).ToArray();
 
-    /// <summary>DPS 大类的中文名。</summary>
-    public static string GetDpsCategoryDisplayName(DpsCategory category)
+    private static readonly uint[] DefaultHealJobOrderArray =
+        TankJobOrder.Concat(DpsJobGroupOrder).Concat(HealerJobOrder).ToArray();
+
+    private static readonly HashSet<uint> AllJobOrderIds = new(DefaultSupportJobOrderArray);
+
+    /// <summary>默认职业顺序：复活为奶妈优先，治疗为 T 优先，其余为 T、奶妈优先。</summary>
+    public static IReadOnlyList<uint> GetDefaultJobOrder(AllyActionCategory category)
     {
         return category switch
         {
-            DpsCategory.Melee => "近战",
-            DpsCategory.RangedPhysical => "远敏",
-            DpsCategory.Caster => "法师",
-            _ => category.ToString(),
+            AllyActionCategory.Raise => DefaultRaiseJobOrderArray,
+            AllyActionCategory.Heal => DefaultHealJobOrderArray,
+            _ => DefaultSupportJobOrderArray,
         };
     }
 
     /// <summary>
-    /// 返回一份可用于比较的 DPS 大类顺序。缺失、重复或损坏时回退到“近战 → 远敏 → 法师”。
+    /// 返回一份完整的全部职业顺序：保留用户顺序里的合法职业，去重，
+    /// 再把缺失职业按 <paramref name="fallback"/> 追加到末尾；缺失项按默认辅助顺序补齐。
     /// </summary>
-    public static List<DpsCategory> NormalizeDpsCategoryOrder(IReadOnlyList<DpsCategory>? order)
+    public static List<uint> NormalizeJobOrder(IReadOnlyList<uint>? order, IReadOnlyList<uint>? fallback)
     {
-        var result = new List<DpsCategory>(3);
-        if (order != null)
+        var defaults = new List<uint>(DefaultSupportJobOrderArray.Length);
+        if (fallback != null)
         {
-            for (var i = 0; i < order.Count; i++)
+            for (var i = 0; i < fallback.Count; i++)
             {
-                var category = order[i];
-                if (category != DpsCategory.Melee
-                    && category != DpsCategory.RangedPhysical
-                    && category != DpsCategory.Caster)
+                var jobId = fallback[i];
+                if (AllJobOrderIds.Contains(jobId) && !defaults.Contains(jobId))
                 {
-                    continue;
-                }
-
-                if (!result.Contains(category))
-                {
-                    result.Add(category);
+                    defaults.Add(jobId);
                 }
             }
         }
 
-        for (var i = 0; i < DefaultDpsCategoryOrderArray.Length; i++)
+        for (var i = 0; i < DefaultSupportJobOrderArray.Length; i++)
         {
-            if (!result.Contains(DefaultDpsCategoryOrderArray[i]))
+            if (!defaults.Contains(DefaultSupportJobOrderArray[i]))
             {
-                result.Add(DefaultDpsCategoryOrderArray[i]);
+                defaults.Add(DefaultSupportJobOrderArray[i]);
             }
         }
 
-        return result;
-    }
-
-    /// <summary>
-    /// 返回一份完整的 DPS 职业顺序：保留用户顺序里的合法 DPS 职业，去重，
-    /// 再把缺失的 DPS 职业按默认顺序追加到末尾；null/空列表回退完整默认顺序。
-    /// </summary>
-    public static List<uint> NormalizeDpsJobOrder(IReadOnlyList<uint>? order)
-    {
-        var result = new List<uint>();
+        var result = new List<uint>(defaults.Count);
         if (order != null)
         {
             for (var i = 0; i < order.Count; i++)
             {
                 var jobId = order[i];
-                if (DpsJobCategories.ContainsKey(jobId) && !result.Contains(jobId))
+                if (AllJobOrderIds.Contains(jobId) && !result.Contains(jobId))
                 {
                     result.Add(jobId);
                 }
             }
         }
 
-        for (var i = 0; i < DefaultDpsJobOrderArray.Length; i++)
+        for (var i = 0; i < defaults.Count; i++)
         {
-            if (!result.Contains(DefaultDpsJobOrderArray[i]))
+            if (!result.Contains(defaults[i]))
             {
-                result.Add(DefaultDpsJobOrderArray[i]);
+                result.Add(defaults[i]);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>规范“不考虑的职业”列表：只保留已知职业并去重。</summary>
+    public static List<uint> NormalizeExcludedJobs(IReadOnlyList<uint>? jobs)
+    {
+        var result = new List<uint>();
+        if (jobs == null)
+        {
+            return result;
+        }
+
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var jobId = jobs[i];
+            if (AllJobOrderIds.Contains(jobId) && !result.Contains(jobId))
+            {
+                result.Add(jobId);
             }
         }
 
