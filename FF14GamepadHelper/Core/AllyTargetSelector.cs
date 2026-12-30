@@ -43,10 +43,29 @@ public static class AllyTargetSelector
         PartyMemberSnapshot? partnerMatch = null;
         var candidateCount = 0;
 
+        // 治疗类优先选择受伤目标；只有没有任何可选的受伤候选时，才允许选择满血目标。
+        var allowFullHp = false;
+        if (category == AllyActionCategory.Heal)
+        {
+            var probePolicy = normalized.Clone();
+            probePolicy.UseThreshold = false;
+            var hasInjuredCandidate = false;
+            for (var i = 0; i < members.Count; i++)
+            {
+                if (IsEligible(members[i], category, probePolicy, canTargetSelf, requireInRange))
+                {
+                    hasInjuredCandidate = true;
+                    break;
+                }
+            }
+
+            allowFullHp = !hasInjuredCandidate;
+        }
+
         for (var i = 0; i < members.Count; i++)
         {
             var candidate = members[i];
-            if (!IsEligible(candidate, category, normalized, canTargetSelf, requireInRange))
+            if (!IsEligible(candidate, category, normalized, canTargetSelf, requireInRange, allowFullHp))
             {
                 continue;
             }
@@ -145,7 +164,8 @@ public static class AllyTargetSelector
         AllyActionCategory category,
         TargetPolicy policy,
         bool canTargetSelf,
-        bool requireInRange)
+        bool requireInRange,
+        bool allowFullHp = false)
     {
         if (candidate.TargetId == 0)
         {
@@ -177,15 +197,16 @@ public static class AllyTargetSelector
             return false;
         }
 
-        // 治疗类永远只对受伤目标生效；其他类别只有开启阈值时才过滤。
+        // 治疗类优先受伤目标；只有没有任何可选受伤候选时才允许满血目标，并跳过阈值。
+        // 其他类别只有开启阈值时才过滤。
         if (category == AllyActionCategory.Heal || policy.UseThreshold)
         {
-            if (candidate.CurrentHp >= candidate.MaxHp)
+            if (!allowFullHp && candidate.CurrentHp >= candidate.MaxHp)
             {
                 return false;
             }
 
-            if (policy.UseThreshold)
+            if (!allowFullHp && policy.UseThreshold)
             {
                 var threshold = Math.Clamp(policy.ThresholdPercent, 1, 100);
                 var scaledHp = (ulong)candidate.CurrentHp * 100UL;

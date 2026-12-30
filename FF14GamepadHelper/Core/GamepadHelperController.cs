@@ -713,7 +713,7 @@ public sealed unsafe class GamepadHelperController : IDisposable
         var categoryReason = group.Category switch
         {
             AllyActionCategory.Raise => "没有符合策略的复活目标（需要有人倒地、没有复活标记，且满足距离与策略）",
-            AllyActionCategory.Heal => "没有符合策略的治疗目标（需要队友存活、血量低于阈值，且满足距离与策略）",
+            AllyActionCategory.Heal => "没有符合策略的治疗目标（需要队友存活、满足距离与策略；有受伤队友时优先受伤目标）",
             _ => "没有符合策略的队友目标（需要目标存活、满足距离与阈值，以及策略条件）",
         };
 

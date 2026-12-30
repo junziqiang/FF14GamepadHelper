@@ -2,7 +2,7 @@
 <Project Sdk="Dalamud.NET.Sdk/15.0.0">
   <PropertyGroup>
     <!-- 版本号：发布新版本时递增。前三位是常规版本号，第四位可留给开发迭代。 -->
-    <Version>0.5.1.0</Version>
+<Version>0.5.1.1</Version>
 
     <!-- 以下字段会被 DalamudPackager 写入 FF14GamepadHelper.json，显示在插件列表里。 -->
     <!-- 对外公开的署名：建议填写 GitHub 用户名或项目名，不要填写本机用户名。 -->

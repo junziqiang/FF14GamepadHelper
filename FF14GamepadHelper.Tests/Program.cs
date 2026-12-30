@@ -580,7 +580,19 @@ healPick = SelectAlly(healParty, AllyActionCategory.Heal, HealPolicy());
 Check(ReferenceEquals(healPick.Target, healParty[0]), "血量与职业都相同：小队顺序靠前的优先");
 
 healPick = SelectAlly(new[] { Member(0, PartyRole.Tank, 1000, 1000), Member(1, PartyRole.Healer, 1000, 1000) }, AllyActionCategory.Heal, HealPolicy());
-Check(healPick.Target == null && healPick.CandidateCount == 0, "全员满血：不选择治疗目标");
+Check(healPick.Target != null && healPick.Target.PartyIndex == 0 && healPick.CandidateCount == 2, "全员满血：允许选择满血目标，按职业顺序选择 T");
+
+healPick = SelectAlly(
+    new[] { Member(0, PartyRole.Tank, 1000, 1000), Member(1, PartyRole.Dps, 1000, 1000) },
+    AllyActionCategory.Heal,
+    HealPolicy(p => p.TankPreference = TankPreference.PreferTank));
+Check(healPick.Target != null && healPick.Target.PartyIndex == 0, "全员满血且优先给 T：治疗技能仍可选择满血 T");
+
+healPick = SelectAlly(
+    new[] { Member(0, PartyRole.Tank, 1000, 1000), Member(1, PartyRole.Dps, 600, 1000) },
+    AllyActionCategory.Heal,
+    HealPolicy(p => p.ThresholdPercent = 50));
+Check(healPick.Target == null, "存在受伤队友但都高于阈值时，不会改选满血目标");
 
 healPick = SelectAlly(new[] { Member(0, PartyRole.Tank, 600, 1000), Member(1, PartyRole.Dps, 599, 1000) }, AllyActionCategory.Heal, HealPolicy(p => p.ThresholdPercent = 60));
 Check(healPick.Target != null && healPick.Target.PartyIndex == 1, "阈值 60%：60% 不治疗，59.9% 治疗");
@@ -613,7 +625,7 @@ Check(ReferenceEquals(healPick.Target, hurtSelf), "允许对自己使用时，�
 healPick = SelectAlly(new[] { hurtSelf, Member(1, PartyRole.Dps, 900, 1000) }, AllyActionCategory.Heal, HealPolicy(), canTargetSelf: false);
 Check(healPick.Target != null && healPick.Target.PartyIndex == 1, "不可对自己使用时跳过自己，改选其他受伤队友");
 healPick = SelectAlly(new[] { hurtSelf, Member(1, PartyRole.Dps, 1000, 1000) }, AllyActionCategory.Heal, HealPolicy(), canTargetSelf: false);
-Check(healPick.Target == null, "不可对自己使用且其他队友满血时不选择目标");
+Check(healPick.Target != null && healPick.Target.PartyIndex == 1, "不可对自己使用且其他队友满血时：选择其他满血队友");
 
 // 治疗先按职业顺序
 var healerFirstJobs = new uint[] { 24, 22, 19 };
