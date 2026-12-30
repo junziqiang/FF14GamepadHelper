@@ -73,3 +73,7 @@ dotnet build FF14GamepadHelper\FF14GamepadHelper.csproj -c Release --no-incremen
 - [指向性技能与目标策略设计](docs/指向性技能与目标策略设计.md)
 
 版本变化和更新说明见 [Releases](https://github.com/junziqiang/FF14GamepadHelper/releases)。
+
+## 开源协议
+
+本项目采用 [MIT License](LICENSE) 开源，可自由使用、修改、分发和再发布。
